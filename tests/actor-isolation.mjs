@@ -53,6 +53,13 @@ try {
   await repo.apply(admin,"refund_review_updated",{orderId:order.id,status:"needs_info",note:"Send a receipt"});
   assert.equal((await repo.snapshot(merchant)).orders[0].refundReview.status,"needs_info");
   assert.equal((await repo.snapshot(admin)).orders[0].refundReview.adminNote,"Send a receipt");
+  const projected = (await repo.snapshot(customer)).orders[0];
+  assert.deepEqual(Object.keys(projected.refundReview).sort(),["amount","outcome","status"]);
+  assert.equal(projected.refundReview.status,"needs_info");
+  assert(!("requestId" in projected));
+  assert(!("customerDetails" in projected));
+  assert.equal(projected.items[0].productId,"p1");
+  assert.equal((await repo.snapshot(otherCustomer)).orders.length,0);
   assert.equal((await stat(join(dataDir,"state.json"))).mode & 0o777,0o600);
   const reopened = createStateRepository({dataDir});
   const reopenedCustomer = await reopened.snapshot(customer);

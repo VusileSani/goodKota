@@ -17,6 +17,19 @@ const publicMerchant = merchant => {
   return {id,name,area,address,lat:lat ?? null,lng:lng ?? null,prepMinutes,online,listingStatus,standard,note,tags,menu};
 };
 
+// Customer order history is an explicit response contract, not a copy of an internal order.
+const customerOrder = order => {
+  const fields = ["id","merchantId","customerId","customer","fulfillment","currency","paymentMethod","paymentStatus","status","total","createdAt","createdIso","updatedAt","cancelReason"];
+  const result = Object.fromEntries(fields.filter(key => Object.hasOwn(order,key)).map(key => [key,order[key]]));
+  const pick = (value, keys) => Object.fromEntries(keys.filter(key => value && Object.hasOwn(value,key)).map(key => [key,value[key]]));
+  result.pickup = pick(order.pickup,["name","address","area"]);
+  result.contact = pick(order.contact,["phone","email"]);
+  result.items = (order.items || []).map(item => ({...pick(item,["productId","qty","name","unitPrice"]),choices:(item.choices || []).map(choice => pick(choice,["id","name","kind","group","price"]))}));
+  if (order.experience) result.experience = pick(order.experience,["value","ratedAt","at"]);
+  if (order.refundReview) result.refundReview = pick(order.refundReview,["status","amount","outcome"]);
+  return result;
+};
+
 export function createStateRepository({dataDir,storage} = {}) {
   if (!dataDir && !storage) throw new Error("State data directory or durable storage is required.");
   const file = dataDir ? join(dataDir, "state.json") : "";
@@ -68,7 +81,7 @@ export function createStateRepository({dataDir,storage} = {}) {
     const profile = state.profiles[user?.id] || {};
     const savedDetails = profile.customerDetails || {};
     const customerDetails = {firstName:savedDetails.firstName || "",lastName:savedDetails.lastName || "",phone:savedDetails.phone || "",email:user?.email || savedDetails.email || ""};
-    return {...common,merchants:state.merchants.filter(m => m.listingStatus === "active").map(m => ({...publicMerchant(m),feedbackSummary:merchantExperience(state,m.id)})),orders:user ? structuredClone(state.orders.filter(o => o.customerId === user.id)) : [],favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50)};
+    return {...common,merchants:state.merchants.filter(m => m.listingStatus === "active").map(m => ({...publicMerchant(m),feedbackSummary:merchantExperience(state,m.id)})),orders:user ? state.orders.filter(o => o.customerId === user.id).map(customerOrder) : [],favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50)};
   };
   const snapshot = async user => {
     if (storage) { await queue; normalize(await storage.read()); }

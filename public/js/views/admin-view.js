@@ -75,7 +75,7 @@ export function renderAdminWorkspace({store, app, modal, render, showToast, esc,
     let result;
     try { result = orderReport(state, {from: state.reportFrom, to: state.reportTo, merchantId: state.reportMerchantId}); }
     catch (error) { return `<p class="muted">${e(error.message)}</p>`; }
-    return `<div class="metric-grid section"><article class="metric"><div class="value">${result.count}</div><div class="label">Placed orders (excluding cancelled)</div></article><article class="metric"><div class="value">${result.cancelled}</div><div class="label">Cancelled orders</div></article><article class="metric"><div class="value">${money(result.orderValue)}</div><div class="label">Order value · unpaid on platform</div></article></div><div class="work-toolbar"><button class="btn ghost small" id="exportReport">Export CSV</button></div>
+    return `<div class="metric-grid section"><article class="metric"><div class="value">${result.count}</div><div class="label">Placed orders (excluding cancelled)</div></article><article class="metric"><div class="value">${result.cancelled}</div><div class="label">Cancelled orders</div></article><article class="metric"><div class="value">${money(result.orderValue)}</div><div class="label">Order value · unpaid on platform</div></article></div><p class="muted">Order export is unavailable during the pilot. Reconcile collections using the approved restricted finance ledger.</p>
       <section class="panel">${result.orders.map(o => row(e(o.id), `${date(o.createdIso)} · ${e(store.merchant(o.merchantId)?.name || "Merchant")} · ${e(o.customer)} · ${money(o.total)}`, statusBadge(o.status), "")).join("") || empty("No orders in this range.")}</section>`;
   };
   const activity = () => `${heading("Audit", "Activity", "Recent actions recorded in this browser.")}<section class="panel">${state.events.slice().reverse().map(ev => row(e(ev.type.replaceAll("_", " ")), `${date(ev.at)} · ${e(JSON.stringify(ev.payload))}`, "", "")).join("") || empty("No activity yet.")}</section>`;
@@ -290,10 +290,5 @@ export function renderAdminWorkspace({store, app, modal, render, showToast, esc,
     try { orderReport(state, data); Object.assign(state, {reportFrom: data.from, reportTo: data.to, reportMerchantId: data.merchantId}); store.save(); render(); }
     catch (error) { showToast(error.message); }
   });
-  app.querySelector("#exportReport")?.addEventListener("click", () => {
-    const result = orderReport(state, {from: state.reportFrom, to: state.reportTo, merchantId: state.reportMerchantId});
-    const csv = ["Order ID,Date,Merchant,Customer,Status,Order value ZAR,Payment status", ...result.orders.map(o => [o.id, o.createdIso?.slice(0,10) || "", store.merchant(o.merchantId)?.name || "", o.customer, o.status, (o.total/100).toFixed(2), o.paymentStatus || "unpaid"].map(value => `"${String(value).replaceAll('"', '""')}"`).join(","))].join("\r\n");
-    const url = URL.createObjectURL(new Blob([csv], {type: "text/csv;charset=utf-8"}));
-    const anchor = document.createElement("a"); anchor.href = url; anchor.download = `goodkota-orders-${state.reportFrom}-${state.reportTo}.csv`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-  });
+
 }

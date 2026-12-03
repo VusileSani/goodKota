@@ -17,9 +17,10 @@ for (const phrase of ["Pickup queue", "checkoutForm", "directionsUrl", "buildPic
 }
 if (!fs.readFileSync(path.join(root, "js/core/checkout.js"), "utf8").includes('paymentStatus: "unpaid"')) throw new Error("Payment boundary missing from order contract");
 const admin = fs.readFileSync(path.join(root, "js/views/admin-view.js"), "utf8");
-for (const phrase of ["Applications", "Quality", "Support", "Payments", "Export CSV", "reviewApplication", "setMerchantStatus"]) {
+for (const phrase of ["Applications", "Quality", "Support", "Payments", "Order export is unavailable during the pilot", "reviewApplication", "setMerchantStatus"]) {
   if (!admin.includes(phrase)) throw new Error(`Admin workflow missing ${phrase}`);
 }
+if (/exportReport|createObjectURL|Export CSV/.test(admin)) throw new Error("Unsafe pilot order export returned");
 if (!readme.includes("PayFast")) throw new Error("Payment boundary missing");
 if (/Keep the MVP simple|What we are not building yet|directions intent recorded/.test(app)) throw new Error("Development copy leaked into UI");
 if (/Under R60|data-filter=|Customisable/.test(app)) throw new Error("Removed discovery filters returned to the customer UI");

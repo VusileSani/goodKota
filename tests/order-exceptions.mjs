@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp,rm } from "node:fs/promises";
+import { mkdtemp,rm,readFile,writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStateRepository } from "../server/state.mjs";
@@ -36,5 +36,37 @@ try{
  await repo.apply(operator,"refund_review_requested",{orderId:collected,fields:{reason:"Manual refund",paymentMethod:"cash",paymentReference:"POS-1"}});
  await repo.apply(admin,"refund_review_updated",{orderId:collected,status:"resolved",note:"Receipt checked",outcome:"handled_externally",externalReference:"REF-1"});
  const final=(await repo.snapshot(admin)).orders.find(o=>o.id===collected);assert.equal(final.status,"completed");assert.equal(final.paymentStatus,"unpaid");assert.equal(final.refundReview.outcome,"handled_externally");
- console.log("O03 order exceptions, terminal audit, tenant boundaries and external refund passed.");
+ const marker="STAFF-ONLY-SYNTHETIC";
+ const adminCancelled=await place();await move(admin,adminCancelled,"cancelled",{reason:marker+"-admin"});
+ const ownCancelled=await place();await repo.apply(customer,"order_cancelled_by_customer",{orderId:ownCancelled});
+ const lateCancelled=await place();await move(operator,lateCancelled,"accepted");await move(operator,lateCancelled,"ready");await move(operator,lateCancelled,"cancelled",{reasonCode:"post_ready_cancelled",reason:marker+"-late"});
+ const expected=new Map([[id,"Order cancelled by the merchant."],[ready,"Order not collected."],[adminCancelled,"Order cancelled by GoodKota."],[ownCancelled,"Order cancelled by you."],[lateCancelled,"Order cancelled after preparation."]]);
+ const visibleAll=await repo.snapshot(customer);
+ for(const [oid,message] of expected)assert.equal(visibleAll.orders.find(o=>o.id===oid).cancelReason,message);
+ const merchantHistory=await repo.snapshot(operator);
+ assert.equal(merchantHistory.orders.find(o=>o.id===ownCancelled).cancelReason,"Order cancelled by customer.");
+ for(const actor of [customer,operator,other,null]){
+   const view=JSON.stringify(await repo.snapshot(actor));assert(!view.includes(marker));assert(!view.includes("Internal synthetic contact attempt"));assert(!view.includes("Receipt checked"));assert(!view.includes("REF-1"));assert(!view.includes("POS-1"));
+ }
+ assert.equal((await repo.snapshot(other)).orders.length,0);
+ assert.equal((await repo.snapshot(admin)).orders.find(o=>o.id===adminCancelled).cancelReason,marker+"-admin");
+ assert.equal((await repo.snapshot(admin)).orders.find(o=>o.id===collected).refundReview.externalReference,"REF-1");
+ // Simulate a pre-existing historical cancellation without a recognized code.
+ const stored=JSON.parse(await readFile(join(dir,"state.json"),"utf8"));
+ const legacy=stored.orders.find(o=>o.id===id);delete legacy.cancelReasonCode;legacy.cancelReason=marker+"-legacy";
+ const nonCancelled=stored.orders.find(o=>o.id===collected);nonCancelled.cancelReason=marker+"-stale";
+ stored.merchants[0].menu[0].internalNote=marker+"-menu";
+ stored.merchants[0].menu[0].choices[0].privateReference=marker+"-choice";
+ stored.merchants[0].standard.internal=marker+"-standard";
+ stored.merchants[0].quality.note=marker+"-quality";
+ stored.merchants[0].statusReason=marker+"-listing";
+ stored.merchants[0].reviewNote=marker+"-review";
+ stored.supportCases.push({id:"case-fixture",merchantId:"m1",subject:"Fixture",message:"Merchant message",status:"open",note:marker+"-handover"});
+ await writeFile(join(dir,"state.json"),JSON.stringify(stored));
+ const reopened=createStateRepository({dataDir:dir});
+ assert.equal((await reopened.snapshot(customer)).orders.find(o=>o.id===id).cancelReason,"Order cancelled.");
+ assert(!("cancelReason" in (await reopened.snapshot(customer)).orders.find(o=>o.id===collected)));
+ for(const actor of [customer,operator,other,null])assert(!JSON.stringify(await reopened.snapshot(actor)).includes(marker));
+ assert(JSON.stringify(await reopened.snapshot(admin)).includes(marker+"-handover"));
+ console.log("R02 acceptance: five cancellation paths, legacy fallback, noncancelled stale note, tenant isolation, nested public projection, admin access and refund redaction passed.");
 }finally{await rm(dir,{recursive:true,force:true});}

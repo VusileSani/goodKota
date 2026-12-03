@@ -635,7 +635,7 @@ function openMerchantOrder(orderId) {
 function openMerchantRefundForm(order) {
   const review = order.refundReview;
   modal.innerHTML = `<form class="modal-body editor-form" id="refundReviewForm"><div class="modal-head"><div><div class="eyebrow">${esc(order.id)} · ${money(order.total)}</div><h2>${review ? "Add refund information" : "Request refund review"}</h2></div><button class="modal-close" type="button" data-close aria-label="Close">×</button></div>
-    ${review?.adminNote ? `<p class="payment-review-note">GoodKota: ${esc(review.adminNote)}</p>` : ""}<p class="muted">Confirm that the customer paid. GoodKota will review the full order amount; this form does not issue a refund.</p>
+    ${review?.status === "needs_info" ? `<p class="payment-review-note">GoodKota needs more information. Contact support for specific guidance, then resubmit the requested details.</p>` : ""}<p class="muted">Confirm that the customer paid. GoodKota will review the full order amount; this form does not issue a refund.</p>
     <label>How did the customer pay?<select name="paymentMethod" required><option value="">Choose method</option>${[["cash","Cash"],["card","Card at collection"],["eft","EFT"],["other","Other"]].map(([value,label]) => `<option value="${value}" ${review?.paymentMethod === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
     <label>Payment or receipt reference (if available)<input name="paymentReference" maxlength="100" value="${esc(review?.paymentReference || "")}" placeholder="Receipt number or transaction reference"></label>
     <label>Why is a refund needed?<textarea name="reason" required maxlength="500" rows="3" placeholder="Explain what happened and what was paid">${esc(review?.reason || "")}</textarea></label>

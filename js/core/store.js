@@ -1,5 +1,20 @@
 const UI_FIELDS = ["customerTab","merchantTab","adminTab","selectedMerchantId","search","cart","location","adminOrderFilter","adminMerchantSearch","reportFrom","reportTo","reportMerchantId"];
 
+// Pilot queue health is based on successful server snapshots, not just browser connectivity.
+export function queueHealth({lastSync=0,failed=false,deferred=false,pending=0,online=true,now=Date.now()}={}) {
+  const seconds=lastSync ? Math.max(0,Math.floor((now-lastSync)/1000)) : null;
+  const age=seconds===null?"No confirmed refresh":`Last checked ${seconds}s ago`;
+  if (!online || failed || seconds===null || seconds>=30) return {warning:true,text:`Queue connection uncertain. ${age}. Reconnect or contact your shift backup; do not rely on this queue alone.`};
+  if (deferred) return {warning:true,text:`${pending ? pending+" new pickup order(s) waiting. " : ""}Queue update waiting while you edit. Finish or close the form, then check orders. ${age}.`};
+  return {warning:false,text:`Queue connected · ${age}. Keep this device staffed and open.`};
+}
+
+export function queueChanges(previous,snapshot) {
+  const ids=new Set((previous.orders||[]).map(o=>o.id));
+  const notices=new Set((previous.notifications||[]).map(n=>n.id));
+  return {newOrders:(snapshot.orders||[]).filter(o=>o.status==="new"&&!ids.has(o.id)),newNotices:(snapshot.notifications||[]).filter(n=>!notices.has(n.id))};
+}
+
 export class Store {
   constructor(state, actor, onUpdate = () => {}) {
     this.state = state;

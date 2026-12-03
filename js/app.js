@@ -1,5 +1,5 @@
 import { distanceTo, formatDistance } from "./core/geo.js";
-import { Store } from "./core/store.js";
+import { Store, queueHealth, queueChanges } from "./core/store.js";
 import { STANDARD } from "./data/seed.js";
 import { canOrder, isPick, submitApplication, saveMerchant, transitionOrder, createCase, requestRefundReview } from "./core/operations.js";
 import { buildPickupOrder } from "./core/checkout.js";
@@ -15,6 +15,18 @@ let mailResendAvailable = false;
 let orderReadyEmailAvailable = false;
 let firebaseClient;
 let refreshTimer;
+let queueStatus = {lastSync:0,failed:true,deferred:false,pending:0};
+let refreshInFlight = null;
+let observedNewOrders = new Set();
+const currentQueueHealth = () => queueHealth({...queueStatus,online:globalThis.navigator?.onLine !== false});
+function updateQueueIndicator() {
+  const status = app.querySelector("#merchantQueueStatus");
+  if (status) {
+    const health=currentQueueHealth();
+    status.textContent=health.text;
+    status.className=health.warning?"badge amber":"badge green";
+  }
+}
 const app = document.querySelector("#app");
 const modal = document.querySelector("#modal");
 const toast = document.querySelector("#toast");
@@ -509,9 +521,11 @@ function renderMerchant() {
     <section class="panel"><h2>Listing and quality</h2><p>${merchant.listingStatus === "active" ? "Your spot is listed." : "Your listing is awaiting GoodKota approval."} ${merchant.online ? "Customers can order now." : "Orders are currently closed."}</p><div class="action-row"><span class="badge ${merchant.listingStatus === "active" ? "green" : "amber"}">${esc(merchant.listingStatus)}</span><span class="badge ${merchant.quality?.status === "intervention" ? "red" : merchant.quality?.status === "watch" ? "amber" : "green"}">Quality: ${esc(merchant.quality?.status || "healthy")}</span></div><p class="muted">${esc(merchant.statusReason || "")}</p><p class="muted">${esc(merchant.quality?.note || "")}</p><p class="muted">Collected-order feedback: ${experience.counts.amazing} amazing · ${experience.counts.good} good · ${experience.counts.average} average</p><div class="standard-list">${STANDARD.map(item => `<div class="standard-row"><span>${merchant.standard?.[item.id] ? "✓" : "•"}</span><span>${esc(item.name)}</span></div>`).join("")}</div><p class="muted">${esc(merchant.reviewNote || "")}</p></section></div>`;
   const supportScreen = `<div class="detail-layout"><section class="panel"><h2>Contact GoodKota</h2><form class="editor-form" id="merchantCaseForm"><label>Subject<input name="subject" required maxlength="80" placeholder="What do you need help with?"></label><label>Message<textarea name="message" required rows="5" maxlength="1000" placeholder="Give us the details"></textarea></label><button class="btn primary" type="submit">Send support request</button></form></section><section class="panel"><h2>Your cases</h2>${store.state.supportCases.filter(c => c.merchantId === merchant.id).map(c => `<div class="work-row"><div><strong>${esc(c.subject)}</strong><p>${esc(c.message)}</p>${c.note ? `<p class="muted">GoodKota: ${esc(c.note)}</p>` : ""}</div><span class="badge ${c.status === "resolved" ? "green" : "amber"}">${esc(c.status.replaceAll("_", " "))}</span></div>`).join("") || `<div class="empty">No support cases yet.</div>`}</section></div>`;
   app.innerHTML = `<div class="work-topline"><div class="page-title compact"><div class="eyebrow">Merchant workspace</div><h1>${esc(merchant.name)}</h1><p>Pickup orders and your storefront in one place.</p></div></div>
+    <section class="panel"><p id="merchantQueueStatus" role="status" class="badge ${currentQueueHealth().warning ? "amber" : "green"}">${esc(currentQueueHealth().text)}</p><button class="btn ghost small" type="button" id="checkQueueNow">Check orders now</button></section>
     <nav class="work-tabs" aria-label="Merchant sections">${tabs.map(([id,label]) => `<button class="${tab === id ? "active" : ""}" data-merchant-tab="${id}">${label}</button>`).join("")}</nav>
     ${tab === "orders" ? orderScreen : `${merchantMetrics}${tab === "menu" ? menuScreen : tab === "store" ? storeScreen : supportScreen}`}`;
 
+  app.querySelector("#checkQueueNow")?.addEventListener("click", () => refreshSharedState());
   app.querySelector("#merchantSwitch")?.addEventListener("change", event => { store.state.merchantId = event.target.value; store.save(); render(); });
   app.querySelectorAll("[data-merchant-tab]").forEach(button => button.addEventListener("click", () => { store.state.merchantTab = button.dataset.merchantTab; store.save(); render(); }));
   app.querySelector("#addMenuItem")?.addEventListener("click", () => openMenuEditor(merchant));
@@ -744,6 +758,8 @@ async function boot() {
     orderReadyEmailAvailable = capabilities.orderReadyEmailAvailable === true;
     actor = (await sessionResponse.json()).user;
     store = new Store((await dataResponse.json()).state, actor, error => { if (error) showToast(error); if (error === "Sign in to continue.") boot(); else render(); });
+    queueStatus={lastSync:Date.now(),failed:false,deferred:false,pending:0};
+    observedNewOrders=new Set((store.state.orders||[]).filter(o=>o.status==="new").map(o=>o.id));
     if (actor?.role === "customer" && guestCart.length) { store.state.cart = guestCart; store.save(); }
     accountButton.hidden = false;
   } catch {
@@ -757,28 +773,61 @@ async function boot() {
   if (typeof window !== "undefined") refreshTimer = setInterval(refreshSharedState, 12000);
 }
 
-async function refreshSharedState() {
-  if (!store || modal.open || ["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)) return;
-  const current = store;
-  await current.queue;
+export async function refreshSharedState() {
+  updateQueueIndicator();
+  if (!store || refreshInFlight || store.checkoutBusy) return;
+  const current=store;
+  const ticket={};
+  refreshInFlight=ticket;
   try {
-    const response = await fetch("./api/data",{credentials:"same-origin",cache:"no-store"});
-    if (!response.ok || current !== store) return;
-    const snapshot = (await response.json()).state;
-    if (snapshot.accountId !== (actor?.id || null)) { await boot(); showToast("Session ended. Sign in again to continue."); return; }
-    if (snapshot.revision === current.state.revision) return;
-    const newOrders = actor?.role === "merchant" && snapshot.orders.filter(o => o.status === "new" && !current.state.orders.some(previous => previous.id === o.id)).length;
-    const previousNotices = new Set((current.state.notifications || []).map(item => item.id));
-    const newNotices = actor?.role === "customer" ? (snapshot.notifications || []).filter(item => !previousNotices.has(item.id)) : [];
+    const pendingQueue=current.queue;
+    await pendingQueue;
+    if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
+    const response=await fetch("./api/data",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(8000)});
+    if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
+    if (!response.ok) throw new Error("Refresh unavailable");
+    const snapshot=(await response.json()).state;
+    if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
+    if (snapshot.accountId !== (actor?.id || null) || snapshot.role !== current.state.role || (actor?.role==="merchant" && snapshot.merchantId!==actor.merchantId)) {
+      if (modal.open) modal.close();
+      store=null; actor=null;
+      app.innerHTML='<section class="panel connection-state"><p>Checking your session…</p></section>';
+      await boot(); showToast("Session changed. Sign in again if required."); return;
+    }
+    if (!Array.isArray(snapshot.orders) || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < current.state.revision) throw new Error("Invalid or stale snapshot");
+    const changes=queueChanges(current.state,snapshot);
+    const merchant=actor?.role==="merchant";
+    const editing=modal.open || ["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName);
+    const deferred=Boolean(editing && snapshot.revision!==current.state.revision);
+    queueStatus={lastSync:Date.now(),failed:false,deferred,pending:merchant?changes.newOrders.length:0};
+    if (merchant) {
+      const newlyObserved=changes.newOrders.filter(o=>!observedNewOrders.has(o.id));
+      observedNewOrders=new Set(snapshot.orders.filter(o=>o.status==="new").map(o=>o.id));
+      if (newlyObserved.length) showToast(`${newlyObserved.length} new pickup order${newlyObserved.length===1?"":"s"}`);
+    }
+    // Never discard unsaved form input; retain the server update indicator and re-fetch on close.
+    if (editing || snapshot.revision===current.state.revision) return;
     current.sync(snapshot);
-    if (newOrders) showToast(`${newOrders} new pickup order${newOrders === 1 ? "" : "s"}`);
-    if (newNotices.length) {
-      showToast(newNotices[0].message);
+    if (actor?.role==="customer" && changes.newNotices.length) {
+      showToast(changes.newNotices[0].message);
       if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState === "hidden" && "serviceWorker" in navigator) {
-        navigator.serviceWorker.ready.then(registration => registration.showNotification("GoodKota", {body:newNotices[0].message,tag:newNotices[0].id,data:{orderId:newNotices[0].orderId}})).catch(() => {});
+        navigator.serviceWorker.ready.then(registration => registration.showNotification("GoodKota",{body:changes.newNotices[0].message,tag:changes.newNotices[0].id,data:{orderId:changes.newNotices[0].orderId}})).catch(()=>{});
       }
     }
-  } catch { /* Keep the current view when the connection is briefly unavailable. */ }
+  } catch {
+    if (current===store) queueStatus={...queueStatus,failed:true};
+  } finally {
+    if (refreshInFlight===ticket) refreshInFlight=null;
+    updateQueueIndicator();
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online",()=>refreshSharedState());
+  window.addEventListener("offline",()=>{queueStatus={...queueStatus,failed:true};updateQueueIndicator();});
+  document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshSharedState();});
+  modal.addEventListener("close",()=>refreshSharedState());
+  document.addEventListener("focusout",()=>{if(queueStatus.deferred)refreshSharedState();});
 }
 
 async function saveProfileAfterRegistration(fields) {

@@ -11,10 +11,11 @@ const people = new Map([
   ["a1",{uid:"a1",email:"admin@example.test",emailVerified:true,multiFactor:{enrolledFactors:[{factorId:"totp"}]}}]
 ]);
 const decoded = uid => ({uid,auth_time:now,firebase:{sign_in_second_factor:uid === "a1" ? "totp" : undefined}});
+const revoked = new Set();
 const firebaseAuth = {
   verifyIdToken:async id => decoded(id),
   createSessionCookie:async id => `cookie-${id}`,
-  verifySessionCookie:async cookie => decoded(cookie.replace("cookie-","")),
+  verifySessionCookie:async (cookie,checkRevoked) => { assert.equal(checkRevoked,true); const uid = cookie.replace("cookie-",""); if(revoked.has(uid)) throw new Error("revoked"); return decoded(uid); },
   getUser:async uid => people.get(uid),
   listUsers:async () => ({users:[...people.values()],pageToken:undefined})
 };
@@ -40,5 +41,15 @@ try {
   const listed = directory.customers.find(item => item.id === "c1");
   assert.deepEqual([listed.firstName,listed.lastName,listed.phone,listed.profileComplete,listed.orderCount],["Nandi","Dube","0111111111",true,0]);
   assert.equal((await fetch(base+"/api/data",{headers:{Cookie:cookie}})).status,200);
+  const logout = await post("/api/auth/logout",{},{Cookie:adminCookie});
+  assert.equal(logout.status,200);
+  assert.match(logout.headers.get("set-cookie"),/__session=; Path=\/; HttpOnly; SameSite=Strict; Max-Age=0/);
+  assert.equal((await (await fetch(base+"/api/auth/session")).json()).user,null);
+  // Ordinary logout clears this browser; a stolen copy requires emergency revocation.
+  assert.equal((await fetch(base+"/api/admin/customers",{headers:{Cookie:adminCookie}})).status,200);
+  revoked.add("a1");
+  assert.equal((await fetch(base+"/api/admin/customers",{headers:{Cookie:adminCookie}})).status,401);
+  assert.equal((await post("/api/actions",{type:"merchant_availability_changed",payload:{merchantId:"m1",online:false}},{Cookie:adminCookie})).status,401);
+  assert.equal((await (await fetch(base+"/api/auth/session",{headers:{Cookie:cookie}})).json()).user.role,"customer");
   console.log("Firebase session HTTP boundary passed.");
 } finally { await new Promise(resolve => server.close(resolve)); await rm(dataDir,{recursive:true,force:true}); }

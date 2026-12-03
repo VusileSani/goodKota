@@ -1,6 +1,6 @@
 import http from "node:http";
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
@@ -10,10 +10,77 @@ import { firebaseAdminAuth, firebaseAdminFirestore } from "./firebase-admin.mjs"
 import { createFirebaseIdentity } from "./firebase-auth.mjs";
 import { createStateRepository } from "./state.mjs";
 import { createFirestoreStorage } from "./firestore-storage.mjs";
-import { httpError } from "./errors.mjs";
+import { httpError, authHttpError } from "./errors.mjs";
 import { requestIdFor, logRequestError } from "./request-context.mjs";
 
 const defaultRoot = fileURLToPath(new URL("../", import.meta.url));
+// Exact release asset inventory. Add new browser assets explicitly when introduced.
+const approvedStatic = new Set([
+  "/assets/goodkota-logo-print.pdf",
+  "/assets/goodkota-logo.png",
+  "/assets/goodkota-splash.jpg",
+  "/assets/icon.svg",
+  "/assets/yagoya-logo.png",
+  "/assets/yagoya-splash.jpg",
+  "/css/styles.css",
+  "/css/website.css",
+  "/index.html",
+  "/js/admin.js",
+  "/js/app.js",
+  "/js/config.js",
+  "/js/core/checkout.js",
+  "/js/core/feedback.js",
+  "/js/core/geo.js",
+  "/js/core/menu-choices.js",
+  "/js/core/operations.js",
+  "/js/core/payfast-onboarding.js",
+  "/js/core/store.js",
+  "/js/core/utils.js",
+  "/js/customer.js",
+  "/js/data/seed.js",
+  "/js/demoData.js",
+  "/js/domain/orderLifecycle.js",
+  "/js/domain/pricing.js",
+  "/js/firebase-client.bundle.js",
+  "/js/firebase-client.js",
+  "/js/firebase-config.js",
+  "/js/helpers.js",
+  "/js/infrastructure/firebase-auth-service.js",
+  "/js/infrastructure/local-database.js",
+  "/js/merchant.js",
+  "/js/public-portal.js",
+  "/js/repositories/repository-hub.js",
+  "/js/services/auth-error-service.js",
+  "/js/services/authorization-service.js",
+  "/js/services/command-service.js",
+  "/js/services/delivery-service.js",
+  "/js/services/feature-flag-service.js",
+  "/js/services/financial-ledger-service.js",
+  "/js/services/geocoding-service.js",
+  "/js/services/geohash-service.js",
+  "/js/services/job-service.js",
+  "/js/services/location-service.js",
+  "/js/services/notification-service.js",
+  "/js/services/payment-service.js",
+  "/js/services/pricing-service.js",
+  "/js/services/quality-service.js",
+  "/js/services/recommendation-service.js",
+  "/js/services/report-service.js",
+  "/js/services/retention-service.js",
+  "/js/services/search-service.js",
+  "/js/services/storefront-service.js",
+  "/js/services/telemetry-service.js",
+  "/js/store.js",
+  "/js/views/admin-view.js",
+  "/js/views/customer-view.js",
+  "/js/views/delivery-ops-view.js",
+  "/js/views/driver-view.js",
+  "/js/views/merchant-view.js",
+  "/js/views/owner-view.js",
+  "/js/views/payfast-setup.js",
+  "/manifest.webmanifest",
+  "/service-worker.js"
+]);
 const types = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".png":"image/png", ".webmanifest":"application/manifest+json", ".svg":"image/svg+xml" };
 const securityHeaders = {"X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Referrer-Policy":"no-referrer","Permissions-Policy":"geolocation=(self), camera=(), microphone=(), payment=()","Strict-Transport-Security":"max-age=31536000; includeSubDomains","Content-Security-Policy":"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"};
 const json = (response, status, data) => {
@@ -162,6 +229,7 @@ export function createGoodKotaServer({
       if (!user) { json(response, 401, {error:"Sign in to continue."}); return; }
       try {
         const input = await limitedJson(request, 65536);
+        if (!input || typeof input.type !== "string" || !input.payload || typeof input.payload !== "object" || Array.isArray(input.payload)) { json(response,400,{error:"Check the form and try again.",code:"BAD_REQUEST",requestId}); return; }
         const nextState = await repository.apply(user,input.type,input.payload);
         let notificationDelivery = null;
         if (input.type === "order_status_changed" && input.payload?.status === "ready") {
@@ -181,7 +249,7 @@ export function createGoodKotaServer({
         json(response, 200, {state:nextState,notificationDelivery});
       } catch (error) {
         const failure = httpError(error);
-        logRequestError({requestId,path,error});
+        logRequestError({requestId,path,code:failure.code});
         json(response,failure.status,{error:failure.message,code:failure.code,requestId});
       }
       return;
@@ -203,7 +271,7 @@ export function createGoodKotaServer({
           json(response,200,{user:result.user}); return;
         }
         if (path === "/api/auth/logout" && request.method === "POST") {
-          auth.logout(sessionToken);
+          await auth.logout(sessionToken);
           response.setHeader("Set-Cookie", [cookie(""),challengeCookie("")]);
           json(response, 200, {user:null}); return;
         }
@@ -270,9 +338,9 @@ export function createGoodKotaServer({
         }
         json(response, 404, {error:"Not found."});
       } catch (error) {
-        const message = error.message || "";
-        const status = message.startsWith("Too many") ? 429 : message === "Pilot access is limited to invited testers." || message === "Not authorised." ? 403 : message === "Email or password is incorrect." || message === "Invite is invalid or expired." || message === "Invalid sign-in token." || message === "Sign in again to continue." ? 401 : message.startsWith("Email delivery") || message.startsWith("Email could not") ? 503 : 400;
-        json(response, status, {error: status === 400 && (error instanceof SyntaxError || message === "Send JSON." || message === "Setup request is too large.") ? "Check the form and try again." : status === 400 && !["Enter a valid email and a password of at least 12 characters.", "That email already has an account.", "Choose a valid merchant and email.", "Check your email, invite code and password.", "Verification link is invalid or expired.", "MFA challenge expired. Sign in again.", "Incorrect code. Check your authenticator and try again."].includes(message) ? "Account request could not be completed." : message});
+        const failure = authHttpError(error);
+        logRequestError({requestId,path,code:failure.code});
+        json(response,failure.status,{error:failure.message,code:failure.code,requestId});
       }
       return;
     }
@@ -323,10 +391,11 @@ export function createGoodKotaServer({
     let relative;
     try { relative = decodeURIComponent(path === "/" ? "/index.html" : path); }
     catch { response.writeHead(400); response.end(); return; }
-    if (!/^\/(index\.html|manifest\.webmanifest|service-worker\.js|(?:assets|css|js)\/[\w./-]+)$/.test(relative)) { response.writeHead(404); response.end(); return; }
-    const absolute = resolve(root, `.${relative}`);
-    if (!absolute.startsWith(resolve(root) + sep)) { response.writeHead(404); response.end(); return; }
+    if (!approvedStatic.has(relative)) { response.writeHead(404,securityHeaders); response.end(); return; }
     try {
+      const canonicalRoot = await realpath(root);
+      const absolute = resolve(canonicalRoot, `.${relative}`);
+      if (!absolute.startsWith(canonicalRoot + sep) || await realpath(absolute) !== absolute) { response.writeHead(404,securityHeaders); response.end(); return; }
       const content = await readFile(absolute);
       response.writeHead(200, {...securityHeaders,"Content-Type":types[extname(absolute)] || "application/octet-stream", "Cache-Control":"no-cache"});
       response.end(request.method === "HEAD" ? undefined : content);

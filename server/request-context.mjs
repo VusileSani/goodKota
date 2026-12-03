@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-export const requestIdFor = request => {
-  const supplied = String(request.headers["x-request-id"] || "").trim();
-  return /^[A-Za-z0-9._:-]{8,100}$/.test(supplied) ? supplied : randomUUID();
-};
-export const logRequestError = ({requestId,path,error}) => {
-  console.error(JSON.stringify({level:"error",event:"http_request_failed",requestId,path,message:error?.message || "Unknown error",at:new Date().toISOString()}));
+export const requestIdFor = () => randomUUID();
+const knownRoutes = new Set(["/api/actions","/api/admin/customers","/api/notifications/order-ready","/api/auth/session","/api/auth/exchange","/api/auth/logout","/api/auth/login","/api/auth/mfa/setup","/api/auth/mfa/complete","/api/auth/verify-email","/api/auth/resend-verification","/api/auth/register","/api/auth/claim","/api/auth/invite","/api/data","/api/admin/payfast/config","/api/admin/payfast/status"]);
+const safeCodes = new Set(["BAD_REQUEST","AUTH_REQUIRED","FORBIDDEN","RATE_LIMIT","ORDER_LIMIT","EMAIL_UNAVAILABLE","INTERNAL_ERROR"]);
+export const logRequestError = ({requestId,path,code}) => {
+  console.error(JSON.stringify({level:"error",event:"http_request_failed",requestId:/^[a-f0-9-]{36}$/.test(requestId || "") ? requestId : randomUUID(),path:knownRoutes.has(path) ? path : "other",code:safeCodes.has(code) ? code : "INTERNAL_ERROR",at:new Date().toISOString()}));
 };

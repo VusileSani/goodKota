@@ -28,7 +28,7 @@ try{
  const snapshot=await repo.snapshot(admin);const closed=snapshot.orders.find(o=>o.id===ready);
  assert.equal(closed.status,"cancelled");assert.equal(closed.paymentStatus,"unpaid");assert.equal(closed.cancelReasonCode,"no_show");assert.equal(closed.closedBy.id,operator.id);assert(closed.closedAt);assert(closed.acceptedAt);assert(closed.readyAt);assert(Date.parse(closed.acceptedAt)<=Date.parse(closed.readyAt));assert(Date.parse(closed.readyAt)<=Date.parse(closed.closedAt));
  assert(snapshot.events.some(e=>e.type==="order_terminal_recorded"&&e.payload.orderId===ready&&e.payload.reasonCode==="no_show"));
- const visible=await repo.snapshot(customer);assert.equal(visible.orders.find(o=>o.id===ready).cancelReason,"Order not collected.");assert(!JSON.stringify(visible).includes("Internal synthetic contact attempt"));assert(visible.notifications.some(n=>n.type==="order_cancelled"&&n.orderId===ready));
+ const visible=await repo.snapshot(customer);assert.equal(visible.orders.find(o=>o.id===ready).cancelReason,"Order not collected.");assert(!JSON.stringify(visible).includes("Internal synthetic contact attempt"));assert.equal(visible.notifications.find(n=>n.type==="order_cancelled"&&n.orderId===ready).message,"Your pickup order was closed as not collected.");
  await assert.rejects(()=>move(operator,ready,"completed"),/cannot move/);
  const collected=await place();await move(operator,collected,"accepted");await move(operator,collected,"ready");await move(operator,collected,"completed");
  const report=orderReport(await repo.snapshot(admin),{from:"2000-01-01",to:"2099-12-31",merchantId:"m1"});assert.equal(report.cancelled,2);assert.equal(report.orderValue,4800);
@@ -61,10 +61,13 @@ try{
  stored.merchants[0].quality.note=marker+"-quality";
  stored.merchants[0].statusReason=marker+"-listing";
  stored.merchants[0].reviewNote=marker+"-review";
+ stored.profiles[customer.id].notifications.find(n=>n.orderId===ready&&n.type==="order_cancelled").message=marker+"-notice";
  stored.supportCases.push({id:"case-fixture",merchantId:"m1",subject:"Fixture",message:"Merchant message",status:"open",note:marker+"-handover"});
  await writeFile(join(dir,"state.json"),JSON.stringify(stored));
  const reopened=createStateRepository({dataDir:dir});
  assert.equal((await reopened.snapshot(customer)).orders.find(o=>o.id===id).cancelReason,"Order cancelled.");
+ assert.equal((await reopened.snapshot(customer)).notifications.find(n=>n.orderId===ready&&n.type==="order_cancelled").message,"Your pickup order was closed as not collected.");
+ assert.equal((await reopened.snapshot(customer)).notifications.find(n=>n.orderId===id&&n.type==="order_cancelled").message,"Your pickup order was cancelled.");
  assert(!("cancelReason" in (await reopened.snapshot(customer)).orders.find(o=>o.id===collected)));
  for(const actor of [customer,operator,other,null])assert(!JSON.stringify(await reopened.snapshot(actor)).includes(marker));
  assert(JSON.stringify(await reopened.snapshot(admin)).includes(marker+"-handover"));

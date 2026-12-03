@@ -67,8 +67,8 @@ const merchantWorkspace = merchant => ({
   payfast:pick(merchant.payfast,["status","accountType","merchantId","reviewNote","submittedAt","reviewedAt"])
 });
 const merchantSupport=entry=>pick(entry,["id","merchantId","subject","message","status","updatedAt"]);
-const customerNotice = n => ({...pick(n,["id","type","orderId","merchantId","createdAt","readAt"]),
-  message:n.type==="order_ready"?"Your order is ready for collection.":n.type==="order_cancelled"?"Your pickup order was cancelled.":"You have an order update."
+const customerNotice = (n,order) => ({...pick(n,["id","type","orderId","merchantId","createdAt","readAt"]),
+  message:n.type==="order_ready"?"Your order is ready for collection.":n.type==="order_cancelled"?(order?.status==="cancelled"&&order.cancelReasonCode==="no_show"?"Your pickup order was closed as not collected.":"Your pickup order was cancelled."):"You have an order update."
 });
 
 export function createStateRepository({dataDir,storage,pilotMerchantIds=null} = {}) {
@@ -126,9 +126,11 @@ export function createStateRepository({dataDir,storage,pilotMerchantIds=null} = 
     if (user?.role === "admin") return {...common,...structuredClone(state),merchants:state.merchants.map(scopedMerchant),role:"admin",merchantId:state.merchants[0]?.id || ""};
     if (user?.role === "merchant") return {...common,merchants:state.merchants.filter(m => m.id === user.merchantId).map(m=>({...merchantWorkspace(m),pilotEligible:pilotEligible(m),online:pilotEligible(m) && m.online})),orders:state.orders.filter(o => o.merchantId === user.merchantId).map(merchantOrder),supportCases:state.supportCases.filter(c => c.merchantId === user.merchantId).map(merchantSupport)};
     const profile = user ? state.profiles[user.id] || {} : {};
+    const ownOrders=user?state.orders.filter(o=>o.customerId===user.id):[];
+    const orderById=new Map(ownOrders.map(o=>[o.id,o]));
     const savedDetails = profile.customerDetails || {};
     const customerDetails = {firstName:savedDetails.firstName || "",lastName:savedDetails.lastName || "",phone:savedDetails.phone || "",email:user?.email || savedDetails.email || ""};
-    return {...common,merchants:state.merchants.filter(publiclyListed).map(m => ({...publicMerchant(m),feedbackSummary:publicFeedback(merchantExperience(state,m.id))})),orders:user ? state.orders.filter(o => o.customerId === user.id).map(customerOrder) : [],favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50).map(customerNotice)};
+    return {...common,merchants:state.merchants.filter(publiclyListed).map(m => ({...publicMerchant(m),feedbackSummary:publicFeedback(merchantExperience(state,m.id))})),orders:ownOrders.map(customerOrder),favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50).map(n=>customerNotice(n,orderById.get(n.orderId)))};
   };
   const snapshot = async user => {
     if (storage) { await queue; normalize(await storage.read()); }

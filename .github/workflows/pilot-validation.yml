@@ -42,15 +42,3 @@ jobs:
           set -e
           node --input-type=module -e 'import fs from "node:fs"; const report=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(report.error || !report.metadata?.vulnerabilities) throw new Error("Dependency audit unavailable"); console.log(JSON.stringify(report.metadata.vulnerabilities)); for(const [name,v] of Object.entries(report.vulnerabilities||{})) console.log(JSON.stringify({name,severity:v.severity,range:v.range,via:v.via.map(a=>typeof a==="string"?a:{source:a.source,title:a.title,url:a.url,severity:a.severity,range:a.range}),nodes:v.nodes,fixAvailable:v.fixAvailable}));' "$RUNNER_TEMP/pilot-audit.json"
           exit "$result"
-
-      - name: Resolve targeted dependency candidate in runner only
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        run: |
-          cp package-lock.json "$RUNNER_TEMP/original-lock.json"
-          npm pkg set 'overrides.cross-spawn=7.1.0' 'overrides.websocket-driver=0.8.2' 'overrides.@grpc/grpc-js=1.13.6' 'overrides.re2js=2.8.7'
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          node --input-type=module -e 'import fs from "node:fs"; const a=JSON.parse(fs.readFileSync(process.argv[1],"utf8")),b=JSON.parse(fs.readFileSync("package-lock.json","utf8"));for(const k of new Set([...Object.keys(a.packages),...Object.keys(b.packages)])){if(JSON.stringify(a.packages[k])!==JSON.stringify(b.packages[k]))console.log("LOCK_DELTA "+JSON.stringify([k,b.packages[k]??null]));} console.log("LOCK_HEADER "+JSON.stringify(Object.fromEntries(Object.entries(b).filter(([k])=>k!=="packages"))));' "$RUNNER_TEMP/original-lock.json"
-          npm ci --no-audit --no-fund
-          npm test
-          npm run build
-          npm audit --omit=dev --audit-level=high

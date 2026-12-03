@@ -34,7 +34,7 @@ const manifest = {
   sourceHashes:{lockfile:await hash("package-lock.json"),dockerfile:await hash("Dockerfile"),hostingConfig:await hash("firebase.json"),firestoreRules:await hash("firestore.rules")},
   hosting:{root:"public",files,rewrites:firebase.hosting.rewrites},
   image:{localImageId:imageId,registryDigest:null},
-  expectedApi:{health:"GET /api/health",session:"GET /api/auth/session",capabilities:"GET /api/auth/capabilities",state:"GET /api/data",actions:"POST /api/actions",onlineCheckout:false},
+  expectedApi:{health:"GET /api/health",session:"GET /api/auth/session",capabilities:"GET /api/auth/capabilities",state:"GET /api/data",checkoutStatus:"GET /api/checkout/status",actions:"POST /api/actions",onlineCheckout:false},
   deployment:{hostingVersion:null,servingRevisions:[],rollbackPair:null},
   note:"Local image ID is not a registry digest. Deployment identity and rollback must be recorded and independently verified before release."
 };

@@ -47,6 +47,10 @@ function render() {
     app.insertAdjacentHTML("afterbegin", `<section class="verification-banner" role="status"><div><strong>Verify your email</strong><p>Check ${esc(actor.email)} for a link. Open it before placing orders or managing a store.</p></div><button class="btn ghost small" type="button" data-resend-email>Resend link</button></section>`);
     app.querySelector("[data-resend-email]")?.addEventListener("click", resendEmail);
   }
+  if (actor?.role === "customer" && store.pendingCheckout()) {
+    app.insertAdjacentHTML("afterbegin", '<section class="verification-banner" role="status"><div><strong>Checking your pickup order</strong><p>We have retained your order reference. Check or retry it before placing a new order.</p></div><button class="btn ghost small" type="button" data-recover-checkout>Check order</button></section>');
+    app.querySelector("[data-recover-checkout]")?.addEventListener("click",recoverCheckout);
+  }
   bindCommon(app);
 }
 
@@ -360,6 +364,7 @@ const linePrice = line => line.unitPrice ?? store.product(line.productId)?.price
 const choiceText = line => (line.choices || []).map(choiceLabel).join(" · ");
 
 function addToCart(productId) {
+  if (store.checkoutBusy || store.pendingCheckout()) { showToast("Check your pending order before changing the cart."); return; }
   const product = store.product(productId);
   if (!product || !product.available || !canOrder(store.merchant(product.merchantId))) return;
   const choices = choicesFor(product);
@@ -391,6 +396,7 @@ function addToCart(productId) {
     const line = store.state.cart.find(item => item.productId === productId && (item.choices || []).map(choice => choice.id).sort().join("|") === ids);
     if (line) line.qty += 1;
     else store.state.cart.push({productId, qty: 1, name: current.name, unitPrice: current.price + options.reduce((sum, choice) => sum + choice.price, 0), choices: options.map(({id,name,kind,group,price}) => ({id,name,kind,group: group || "",price}))});
+    store.save();
     store.log("cart_add", {productId, merchantId: current.merchantId});
     modal.close(); showToast(`${current.name} added`); render();
   });
@@ -400,6 +406,7 @@ function cartCount() { return store.state.cart.reduce((sum, line) => sum + line.
 function cartTotal() { return store.state.cart.reduce((sum, line) => sum + linePrice(line) * line.qty, 0); }
 
 function openCart() {
+  if (store.checkoutBusy || store.pendingCheckout()) { recoverCheckout(); return; }
   const lines = store.state.cart.map((line, index) => {
     const product = store.product(line.productId);
     return product ? `<div class="cart-line"><div><strong>${esc(line.name || product.name)}</strong><div class="muted">${esc(choiceText(line)) || "As it comes"} · ${money(linePrice(line))} each</div></div><div class="qty"><button data-qty="-1" data-line="${index}" aria-label="Remove one ${esc(product.name)}">−</button><strong>${line.qty}</strong><button data-qty="1" data-line="${index}" aria-label="Add one ${esc(product.name)}">+</button></div><strong>${money(linePrice(line) * line.qty)}</strong></div>` : "";
@@ -431,8 +438,10 @@ function openCart() {
   });
 }
 
-function placeOrder(details) {
+async function placeOrder(details) {
   if (!actor) { modal.close(); openAccess(); return; }
+  if (store.checkoutBusy) return;
+  if (store.pendingCheckout()) { await recoverCheckout(); return; }
   if (!store.state.cart.length) return;
   const product = store.product(store.state.cart[0].productId);
   const stale = store.state.cart.some(line => {
@@ -448,15 +457,25 @@ function placeOrder(details) {
   let order;
   try { order = buildPickupOrder(details, store.merchant(product.merchantId), store.state.cart.map(line => ({...line, unitPrice: linePrice(line)}))); }
   catch (error) { showToast(error.message); return; }
-  const cartBefore = structuredClone(store.state.cart);
-  store.state.customerDetails = order.customerDetails;
-  store.state.orders.unshift(order);
-  store.state.cart = []; store.state.customerTab = "orders"; store.state.selectedMerchantId = null;
-  modal.close(); render();
-  store.log("pickup_order_created", {orderId: order.id, merchantId: product.merchantId}).then(result => {
-    if (result.ok) showToast(`Order ${store.state.orders[0]?.id || "sent"} sent`);
-    else { store.state.cart = cartBefore; store.save(); render(); }
-  });
+  store.save();
+  const button = modal.querySelector(".checkout-submit");
+  if (button) { button.disabled = true; button.textContent = "Checking order…"; }
+  const current = store;
+  const result = await current.checkout(order);
+  if (current !== store) return;
+  if (modal.open) modal.close();
+  render();
+  showToast(result.ok ? `Order ${result.receipt.orderId} confirmed` : result.error || "Checking whether your order went through. Use Check order to retry safely.");
+}
+
+async function recoverCheckout() {
+  const current = store;
+  if (!current || current.checkoutBusy) return;
+  const result = await current.checkout();
+  if (current !== store) return;
+  if (modal.open) modal.close();
+  render();
+  showToast(result.ok ? `Order ${result.receipt.orderId} confirmed` : result.error || (result.empty ? "No pending order." : "Order status uncertain. Check again when connected."));
 }
 
 function renderMerchant() {
@@ -654,6 +673,7 @@ accountButton.addEventListener("click", () => {
     try {
       const response = await fetch("./api/auth/logout", {method:"POST",credentials:"same-origin"});
       if (!response.ok) throw new Error("Sign-out failed");
+      store.clearPendingCheckout();
       modal.close(); actor = null; store = null; await boot();
     } catch { showToast("Could not sign out. Try again."); }
   });

@@ -296,6 +296,8 @@ const unknown = () => ({status:500,code:"INTERNAL_ERROR",message:"Request could 
 const invalidJson = () => ({status:400,code:"BAD_REQUEST",message:"Check the form and try again."});
 export const httpError = error => {
   const message = error?.message;
+  if (message === "Order intent already used for different items.") return {status:409,code:"INTENT_CONFLICT",message};
+  if (message === "Checkout account changed. Sign in again.") return {status:401,code:"AUTH_REQUIRED",message};
   if (error instanceof SyntaxError || message === "Send JSON." || message === "Setup request is too large.") return invalidJson();
   if (limitMessages.has(message)) return {status:429,code:"ORDER_LIMIT",message};
   if (actionMessages.has(message)) return {status:400,code:"BAD_REQUEST",message};

@@ -221,6 +221,16 @@ export function createGoodKotaServer({
       catch { json(response, 500, {error:"Data unavailable."}); }
       return;
     }
+    if (path === "/api/checkout/status" && request.method === "GET") {
+      try {
+        const user = await auth.fromToken(sessionToken);
+        if (!user || user.role !== "customer" || !user.emailVerified) { json(response,401,{error:"Sign in to continue.",requestId}); return; }
+        const intent = url.searchParams.get("intent");
+        if (!/^GK-[0-9A-F]{16}$/.test(intent || "")) { json(response,400,{error:"Order reference is invalid.",requestId}); return; }
+        json(response,200,{accountId:user.id,receipt:await repository.checkoutStatus(user,intent)});
+      } catch { logRequestError({requestId,path,code:"INTERNAL_ERROR"}); json(response,503,{error:"Order status temporarily unavailable.",requestId}); }
+      return;
+    }
     if (path === "/api/actions" && request.method === "POST") {
       if (origin && origin !== expectedOrigin) { json(response, 403, {error:"Origin not allowed."}); return; }
       let user;
@@ -230,7 +240,7 @@ export function createGoodKotaServer({
       try {
         const input = await limitedJson(request, 65536);
         if (!input || typeof input.type !== "string" || !input.payload || typeof input.payload !== "object" || Array.isArray(input.payload)) { json(response,400,{error:"Check the form and try again.",code:"BAD_REQUEST",requestId}); return; }
-        const nextState = await repository.apply(user,input.type,input.payload);
+        const {checkoutReceipt = null,...nextState} = await repository.apply(user,input.type,input.payload);
         let notificationDelivery = null;
         if (input.type === "order_status_changed" && input.payload?.status === "ready") {
           const order = nextState.orders.find(item => item.id === input.payload.orderId && item.status === "ready");
@@ -246,7 +256,7 @@ export function createGoodKotaServer({
             } else notificationDelivery = {channel:"email",status:"not_configured"};
           }
         }
-        json(response, 200, {state:nextState,notificationDelivery});
+        json(response, 200, {state:nextState,notificationDelivery,checkoutReceipt});
       } catch (error) {
         const failure = httpError(error);
         logRequestError({requestId,path,code:failure.code});

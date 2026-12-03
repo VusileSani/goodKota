@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { mkdtemp,rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createStateRepository } from "../server/state.mjs";
+import { Store } from "../js/core/store.js";
+import { buildPickupOrder } from "../js/core/checkout.js";
+const dir=await mkdtemp(join(tmpdir(),"goodkota-intent-"));
+const repo=createStateRepository({dataDir:dir});
+const user={id:"c1",role:"customer",emailVerified:true,email:"c@example.test"};
+const other={...user,id:"c2"};
+const merchant={id:"m",role:"merchant",merchantId:"m1",emailVerified:true};
+const details={firstName:"Test",lastName:"Customer",phone:"0111111111",email:user.email};
+const cart=[{productId:"p1",qty:1,name:"Classic Kota",unitPrice:4800,choices:[]}];
+const makeStorage=()=>{const map=new Map();return {getItem:k=>map.get(k)??null,setItem:(k,v)=>map.set(k,v),removeItem:k=>map.delete(k)};};
+globalThis.localStorage=makeStorage();globalThis.sessionStorage=makeStorage();
+let loseReply=true,posts=0;
+globalThis.fetch=async(path,options)=>{
+ if(path.includes("/checkout/status")) return {ok:true,json:async()=>({accountId:user.id,receipt:await repo.checkoutStatus(user,new URL(path,"http://localhost").searchParams.get("intent"))})};
+ if(path==="./api/data") return {ok:true,json:async()=>({state:await repo.snapshot(user)})};
+ posts++;
+ const input=JSON.parse(options.body);
+ const {checkoutReceipt,...state}=await repo.apply(user,input.type,input.payload);
+ if(loseReply){loseReply=false;throw new Error("simulated lost response after commit");}
+ return {ok:true,json:async()=>({state,checkoutReceipt})};
+};
+try{
+ await repo.apply(user,"customer_details_saved",{fields:details});
+ const first=new Store(await repo.snapshot(user),user);
+ first.state.cart=cart;
+ const preview=buildPickupOrder(details,first.merchant("m1"),cart);
+ const a=await first.checkout(preview);
+ assert.equal(a.uncertain,true);assert.equal(first.state.cart.length,1);
+ const intent=first.pendingCheckout();assert.equal(intent.requestId,preview.id);assert(!JSON.stringify(intent).includes(user.email));
+ const canonical=(await repo.checkoutStatus(user,preview.id)).orderId;
+ assert.notEqual(canonical,preview.id);
+ assert.equal(await repo.checkoutStatus(other,preview.id),null);
+ const reopened=new Store(await repo.snapshot(user),user);
+ const b=await reopened.checkout();assert.equal(b.ok,true);assert.equal(b.receipt.orderId,canonical);assert.equal(posts,1);assert.equal(reopened.pendingCheckout(),null);
+ const payload={merchantId:"m1",cart,requestId:preview.id,details,accountId:user.id};
+ const before=await repo.snapshot(user);
+ const retry=await Promise.all([repo.apply(user,"pickup_order_created",payload),repo.apply(user,"pickup_order_created",payload)]);
+ assert(retry.every(x=>x.checkoutReceipt.orderId===canonical));assert.equal((await repo.snapshot(user)).revision,before.revision);
+ await assert.rejects(()=>repo.apply(user,"pickup_order_created",{...payload,cart:[{...cart[0],qty:2}]}),/different items/);
+ await assert.rejects(()=>repo.apply(other,"pickup_order_created",payload),/account changed/);
+ assert.equal((await repo.snapshot(merchant)).orders.length,1);
+ await repo.apply(user,"order_cancelled_by_customer",{orderId:canonical});
+ const next=await repo.apply(user,"pickup_order_created",{...payload,requestId:"GK-0000000000001234"});
+ assert.notEqual(next.checkoutReceipt.orderId,canonical);assert.equal((await repo.snapshot(user)).orders.length,2);
+ console.log("O05 stable intent, lost acknowledgement, scoped replay and canonical receipt passed.");
+}finally{await rm(dir,{recursive:true,force:true});}

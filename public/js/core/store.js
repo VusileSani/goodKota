@@ -64,6 +64,72 @@ export class Store {
     }
   }
 
+
+  // Write-ahead record: no customer profile, contact details or auth token is stored here.
+  get checkoutKey() { return "goodkota_pending_checkout_"+this.actor?.id; }
+  pendingCheckout() {
+    if (this.actor?.role !== "customer") return null;
+    try { return JSON.parse(localStorage.getItem(this.checkoutKey) || "null"); } catch { return null; }
+  }
+  clearPendingCheckout(intent) {
+    try { if (!intent || this.pendingCheckout()?.requestId === intent) localStorage.removeItem(this.checkoutKey); } catch {}
+  }
+  async checkout(order = null) {
+    if (this.checkoutBusy || this.actor?.role !== "customer") return {ok:false,uncertain:true};
+    this.checkoutBusy = true;
+    const run = async () => {
+      let pending = this.pendingCheckout();
+      try {
+        if (!pending) {
+          if (!order) return {ok:false,empty:true};
+          pending = {requestId:order.id,merchantId:order.merchantId,cart:order.items};
+          localStorage.setItem(this.checkoutKey,JSON.stringify(pending));
+          if (this.pendingCheckout()?.requestId !== pending.requestId) throw new Error("Could not retain checkout reference.");
+        }
+        // Resolve an earlier attempt before issuing any retry.
+        const check = await fetch("./api/checkout/status?intent="+encodeURIComponent(pending.requestId),{credentials:"same-origin",cache:"no-store"});
+        if (!check.ok) return {ok:false,uncertain:true};
+        const status = await check.json();
+        if (status.accountId !== this.actor.id) return {ok:false,uncertain:true};
+        const validReceipt = receipt => receipt?.requestId === pending.requestId && /^GK-[0-9A-F]{16}$/.test(receipt.orderId || "") && typeof receipt.status === "string";
+        const confirm = receipt => {
+          this.clearPendingCheckout(pending.requestId);
+          this.state.cart = []; this.state.customerTab = "orders"; this.state.selectedMerchantId = null;
+          this.save(); this.onUpdate();
+          return {ok:true,receipt};
+        };
+        if (validReceipt(status.receipt)) {
+          const fresh = await fetch("./api/data",{credentials:"same-origin",cache:"no-store"});
+          if (!fresh.ok) return {ok:false,uncertain:true};
+          const snapshot = (await fresh.json()).state;
+          if (snapshot?.accountId !== this.actor.id) return {ok:false,uncertain:true};
+          this.sync(snapshot); return confirm(status.receipt);
+        }
+        if (status.receipt !== null) return {ok:false,uncertain:true};
+        const response = await fetch("./api/actions",{method:"POST",headers:{"Content-Type":"application/json"},credentials:"same-origin",body:JSON.stringify({type:"pickup_order_created",payload:{...pending,accountId:this.actor.id,details:this.state.customerDetails}})});
+        const result = await response.json();
+        if (!response.ok) {
+          // Only reviewed validation responses are definitive. Authentication, conflict and
+          // transport/server failures retain the same intent for reconciliation.
+          if ((response.status === 400 && result.code === "BAD_REQUEST") || (response.status === 429 && result.code === "ORDER_LIMIT")) {
+            this.clearPendingCheckout(pending.requestId);
+            return {ok:false,error:result.error || "Review your cart and try again."};
+          }
+          return {ok:false,uncertain:true};
+        }
+        if (result.state?.accountId !== this.actor.id || !validReceipt(result.checkoutReceipt)) return {ok:false,uncertain:true};
+        this.sync(result.state);
+        return confirm(result.checkoutReceipt);
+      } catch {
+        return {ok:false,uncertain:true};
+      }
+    };
+    try {
+      // Serialize same-account checkout across tabs when browser Web Locks is available.
+      return await (globalThis.navigator?.locks?.request ? navigator.locks.request(this.checkoutKey,run) : run());
+    } finally { this.checkoutBusy = false; }
+  }
+
   log(type, payload = {}) {
     if (["merchant_open","directions_open","cart_add"].includes(type)) return;
     const body = JSON.stringify({type,payload:this.actionPayload(type,payload)});

@@ -12,6 +12,9 @@ const short = (value, limit) => clean(value).length <= limit;
 // Abuse limits for pay-on-collection orders (no payment deters fake orders).
 export const ORDER_LIMITS = Object.freeze({openPerCustomer:3, openPerCustomerPerMerchant:1, perCustomerPerHour:6, openPerMerchant:60, maxLines:20, maxQtyPerLine:20});
 const OPEN = new Set(["new","accepted","ready"]);
+const intentPattern = /^GK-[0-9A-F]{16}$/;
+const receiptFor = order => ({requestId:order.requestId,orderId:order.id,status:order.status});
+const cartKey = (merchantId,cart) => JSON.stringify([merchantId,cart.map(line => JSON.stringify([line.productId,line.qty,line.unitPrice,(line.choices || []).map(c=>JSON.stringify([c.id,c.price])).sort()])).sort()]);
 const publicMerchant = merchant => {
   const {id,name,area,address,lat,lng,prepMinutes,online,listingStatus,standard,note,tags,menu} = merchant;
   return {id,name,area,address,lat:lat ?? null,lng:lng ?? null,prepMinutes,online,listingStatus,standard,note,tags,menu};
@@ -106,6 +109,7 @@ export function createStateRepository({dataDir,storage} = {}) {
       };
       const admin = () => { if (user.role !== "admin") throw new Error("GoodKota admin access required."); };
       const before = structuredClone(state);
+      let checkoutReceipt = null;
       try {
       switch (type) {
         case "application_submitted":
@@ -153,10 +157,17 @@ export function createStateRepository({dataDir,storage} = {}) {
           admin(); reviewPayfastAccount(s,payload.merchantId,payload.status,payload.note); break;
         case "pickup_order_created": {
           if (user.role !== "customer") throw new Error("Customer access required.");
-          if (!/^GK-[0-9A-F]{16}$/.test(payload.requestId || "")) throw new Error("Order reference is invalid.");
-          if (state.orders.some(o => o.customerId === user.id && o.requestId === payload.requestId)) break;
-          const merchant = s.merchant(payload.merchantId);
+          if (payload.accountId !== undefined && payload.accountId !== user.id) throw new Error("Checkout account changed. Sign in again.");
+          if (!intentPattern.test(payload.requestId || "")) throw new Error("Order reference is invalid.");
           if (!Array.isArray(payload.cart) || payload.cart.length > ORDER_LIMITS.maxLines || payload.cart.some(line => !(line?.qty <= ORDER_LIMITS.maxQtyPerLine))) throw new Error("That order is too large. Remove some items and try again.");
+          if (!payload.cart.length || payload.cart.some(line => typeof line.productId !== "string" || !Number.isSafeInteger(line.qty) || line.qty < 1 || !Number.isSafeInteger(line.unitPrice) || !Array.isArray(line.choices || []) || (line.choices || []).length > 30 || (line.choices || []).some(c=>!c || typeof c.id !== "string" || !Number.isSafeInteger(c.price)))) throw new Error("Review your cart before ordering.");
+          const prior = state.orders.find(o => o.customerId === user.id && o.requestId === payload.requestId);
+          if (prior) {
+            if (cartKey(prior.merchantId,prior.items) !== cartKey(payload.merchantId,payload.cart)) throw new Error("Order intent already used for different items.");
+            const result = {...snapshotFromState(user),checkoutReceipt:receiptFor(prior)};
+            return storage ? {state:structuredClone(state),result} : result;
+          }
+          const merchant = s.merchant(payload.merchantId);
           const mine = state.orders.filter(o => o.customerId === user.id);
           const openMine = mine.filter(o => OPEN.has(o.status));
           if (openMine.length >= ORDER_LIMITS.openPerCustomer) throw new Error("You have too many open orders. Collect or cancel one first.");
@@ -171,6 +182,7 @@ export function createStateRepository({dataDir,storage} = {}) {
           const order = buildPickupOrder(details,merchant,payload.cart);
           order.customerId = user.id;
           order.requestId = payload.requestId;
+          checkoutReceipt = receiptFor(order);
           state.orders.unshift(order);
           state.profiles[user.id] = {...existingProfile,customerDetails:details};
           s.log(type,{orderId:order.id,merchantId:merchant.id,customerId:user.id}); break;
@@ -238,6 +250,7 @@ export function createStateRepository({dataDir,storage} = {}) {
       state.revision++;
       if (!storage) await save();
       const result = snapshotFromState(user);
+      if (checkoutReceipt) result.checkoutReceipt = checkoutReceipt;
       return storage ? {state:structuredClone(state),result} : result;
       } catch (error) {
         state = before;
@@ -251,5 +264,12 @@ export function createStateRepository({dataDir,storage} = {}) {
     return result;
   };
   const hasMerchant = async merchantId => { if (storage) { await queue; normalize(await storage.read()); } else await load(); return state.merchants.some(m => m.id === merchantId); };
-  return {snapshot,apply,hasMerchant};
+  const checkoutStatus = async (user,requestId) => {
+    if (user?.role !== "customer" || !user.emailVerified || !intentPattern.test(requestId || "")) return null;
+    await queue;
+    if (storage) normalize(await storage.read()); else await load();
+    const order = state.orders.find(o => o.customerId === user.id && o.requestId === requestId);
+    return order ? receiptFor(order) : null;
+  };
+  return {snapshot,apply,hasMerchant,checkoutStatus};
 }

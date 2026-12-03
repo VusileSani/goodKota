@@ -548,6 +548,7 @@ function renderMerchant() {
     const order = store.state.orders.find(o => o.id === button.dataset.orderNext);
     if (!order) return;
     const next = {new:"accepted",accepted:"ready",ready:"completed"}[order.status];
+    if (next === "completed" && !window.confirm("Confirm the customer collected this order and you checked payment at collection. This does not verify payment in GoodKota.")) return;
     try { transitionOrder(store, order.id, next); render(); } catch (error) { showToast(error.message); }
   }));
   app.querySelectorAll("[data-order-cancel]").forEach(button => button.addEventListener("click", () => openCancelOrder(button.dataset.orderCancel)));
@@ -561,20 +562,25 @@ function renderMerchant() {
 }
 
 function openCancelOrder(orderId) {
-  modal.innerHTML = `<form class="modal-body editor-form" id="cancelOrderForm"><div class="modal-head"><div><div class="eyebrow">Pickup order</div><h2>Cancel ${esc(orderId)}</h2></div><button class="modal-close" type="button" data-close aria-label="Close">×</button></div><label>Reason<textarea name="reason" required rows="3" placeholder="Tell the customer why the order cannot be made"></textarea></label><button class="btn dark" type="submit">Cancel order</button></form>`;
+  const order = store.state.orders.find(o => o.id === orderId);
+  if (!order || !["new","accepted","ready"].includes(order.status)) return;
+  const afterReady = order.status === "ready";
+  modal.innerHTML = `<form class="modal-body editor-form" id="cancelOrderForm"><div class="modal-head"><div><div class="eyebrow">Pickup order</div><h2>Cancel ${esc(orderId)}</h2></div><button class="modal-close" type="button" data-close aria-label="Close">×</button></div>${afterReady ? `<p class="muted">Use only if the order was not collected. Follow the agreed waiting and contact procedure before marking a no-show.</p><label>Closure reason<select name="reasonCode" required><option value="">Choose reason</option><option value="no_show">Customer did not collect</option><option value="post_ready_cancelled">Other cancellation after ready</option></select></label>` : ""}<label>Reason<textarea name="reason" required maxlength="500" rows="3" placeholder="Record what happened (no sensitive personal details)"></textarea></label><button class="btn dark" type="submit">Cancel order</button></form>`;
   modal.showModal();
   modal.querySelector("[data-close]").addEventListener("click", () => modal.close());
   modal.querySelector("form").addEventListener("submit", event => {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
-    try { transitionOrder(store, orderId, "cancelled", new FormData(event.currentTarget).get("reason")); modal.close(); render(); }
+    const fields = new FormData(event.currentTarget);
+    if (afterReady && !window.confirm("Confirm this order was not collected. This closes the order without marking it as a sale.")) return;
+    try { transitionOrder(store, orderId, "cancelled", fields.get("reason"), fields.get("reasonCode") || "merchant_cancelled"); modal.close(); render(); }
     catch (error) { showToast(error.message); }
   });
 }
 
 function merchantHistoryRow(order) {
   const review = order.refundReview;
-  return `<div class="list-row history-row"><div class="history-copy"><strong>${esc(order.id)} · ${esc(order.customer || "Customer")}</strong><p>${esc(order.createdAt || order.createdIso || "")}${order.status === "cancelled" ? ` · Cancelled` : " · Collected"}</p></div><div class="list-row-actions"><span class="badge ${order.status === "completed" ? "green" : "red"}">${esc(order.status)}</span>${review ? `<span class="badge ${review.status === "needs_info" ? "amber" : review.status === "resolved" ? "green" : "orange"}">Refund: ${esc(review.status.replaceAll("_", " "))}</span>` : ""}<strong>${money(order.total)}</strong><button class="btn ghost small" type="button" data-order-history="${esc(order.id)}">View details</button></div></div>`;
+  return `<div class="list-row history-row"><div class="history-copy"><strong>${esc(order.id)} · ${esc(order.customer || "Customer")}</strong><p>${esc(order.createdAt || order.createdIso || "")}${order.status === "cancelled" ? (order.cancelReasonCode === "no_show" ? " · No-show" : " · Cancelled") : " · Collected"}</p></div><div class="list-row-actions"><span class="badge ${order.status === "completed" ? "green" : "red"}">${esc(order.status)}</span>${review ? `<span class="badge ${review.status === "needs_info" ? "amber" : review.status === "resolved" ? "green" : "orange"}">Refund: ${esc(review.status.replaceAll("_", " "))}</span>` : ""}<strong>${money(order.total)}</strong><button class="btn ghost small" type="button" data-order-history="${esc(order.id)}">View details</button></div></div>`;
 }
 
 function openMerchantOrder(orderId) {
@@ -660,7 +666,7 @@ function openMenuEditor(merchant, item) {
 
 function merchantOrderCard(order) {
   const labels = { new: "Accept", accepted: "Mark ready", ready: "Collected" };
-  return `<article class="order-card"><h4>${esc(order.id)}</h4><p>${esc(order.customer)} · ${esc(order.contact?.phone || "No phone")} · ${order.items.reduce((n,i) => n + i.qty, 0)} item(s)</p><p>${esc(order.createdAt)} · Pay on collection</p><div class="order-items">${order.items.map(line => `<div>${line.qty} × ${esc(line.name || store.product(line.productId)?.name || "Item")} <small>${esc(choiceText(line))}</small></div>`).join("")}</div><div class="order-footer"><strong>${money(order.total)}</strong><div class="list-row-actions">${["new","accepted"].includes(order.status) ? `<button class="btn ghost small" data-order-cancel="${order.id}">Cancel</button>` : ""}<button class="btn primary small" data-order-next="${order.id}">${labels[order.status]}</button></div></div></article>`;
+  return `<article class="order-card"><h4>${esc(order.id)}</h4><p>${esc(order.customer)} · ${esc(order.contact?.phone || "No phone")} · ${order.items.reduce((n,i) => n + i.qty, 0)} item(s)</p><p>${esc(order.createdAt)} · Pay on collection</p><div class="order-items">${order.items.map(line => `<div>${line.qty} × ${esc(line.name || store.product(line.productId)?.name || "Item")} <small>${esc(choiceText(line))}</small></div>`).join("")}</div><div class="order-footer"><strong>${money(order.total)}</strong><div class="list-row-actions">${["new","accepted","ready"].includes(order.status) ? `<button class="btn ghost small" data-order-cancel="${order.id}">${order.status === "ready" ? "Not collected" : "Cancel"}</button>` : ""}<button class="btn primary small" data-order-next="${order.id}">${labels[order.status]}</button></div></div></article>`;
 }
 
 accountButton.addEventListener("click", () => {

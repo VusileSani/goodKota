@@ -28,6 +28,10 @@ const customerOrder = order => {
   result.pickup = pick(order.pickup,["name","address","area"]);
   result.contact = pick(order.contact,["phone","email"]);
   result.items = (order.items || []).map(item => ({...pick(item,["productId","qty","name","unitPrice"]),choices:(item.choices || []).map(choice => pick(choice,["id","name","kind","group","price"]))}));
+  // Post-ready operator notes are internal; customers receive a controlled status.
+  if (order.status === "cancelled" && ["no_show","post_ready_cancelled"].includes(order.cancelReasonCode)) {
+    result.cancelReason = order.cancelReasonCode === "no_show" ? "Order not collected." : "Order cancelled after preparation.";
+  }
   if (order.experience) result.experience = pick(order.experience,["value","ratedAt","at"]);
   if (order.refundReview) result.refundReview = pick(order.refundReview,["status","amount","outcome"]);
   return result;
@@ -191,7 +195,21 @@ export function createStateRepository({dataDir,storage} = {}) {
           {
           const order = ownOrder(payload.orderId);
           const before = order.status;
-          transitionOrder(s,payload.orderId,payload.status,payload.reason);
+          const reasonCode = payload.status === "cancelled" && before !== "ready" ? (user.role === "admin" ? "admin_cancelled" : "merchant_cancelled") : payload.reasonCode;
+          transitionOrder(s,payload.orderId,payload.status,payload.reason,reasonCode);
+          if (["completed","cancelled"].includes(order.status)) {
+            order.closedAt = order.updatedAt;
+            order.closedBy = {id:user.id,role:user.role};
+            s.log("order_terminal_recorded",{orderId:order.id,merchantId:order.merchantId,from:before,status:order.status,reasonCode:order.cancelReasonCode || "collected",actorId:user.id,actorRole:user.role,closedAt:order.closedAt});
+          }
+          if (order.status === "cancelled" && order.customerId) {
+            const profile = state.profiles[order.customerId] ||= {};
+            profile.notifications ||= [];
+            if (!profile.notifications.some(n => n.id === `cancelled-${order.id}`)) {
+              profile.notifications.unshift({id:`cancelled-${order.id}`,type:"order_cancelled",orderId:order.id,merchantId:order.merchantId,message:order.cancelReasonCode === "no_show" ? "Your pickup order was closed as not collected." : "Your pickup order was cancelled.",createdAt:order.closedAt,readAt:null});
+              profile.notifications = profile.notifications.slice(0,50);
+            }
+          }
           if (before !== "ready" && order.status === "ready" && order.customerId) {
             const profile = state.profiles[order.customerId] ||= {};
             profile.notifications ||= [];
@@ -204,7 +222,11 @@ export function createStateRepository({dataDir,storage} = {}) {
         }
         case "order_cancelled_by_customer": {
           if (user.role !== "customer" || !state.orders.some(o => o.id === payload.orderId && o.customerId === user.id)) throw new Error("Order unavailable.");
-          cancelOwnOrder(s,payload.orderId); break;
+          const order = cancelOwnOrder(s,payload.orderId);
+          order.closedAt = order.updatedAt;
+          order.closedBy = {id:user.id,role:user.role};
+          s.log("order_terminal_recorded",{orderId:order.id,merchantId:order.merchantId,from:"new",status:"cancelled",reasonCode:"customer_cancelled",actorId:user.id,actorRole:user.role,closedAt:order.closedAt});
+          break;
         }
         case "refund_review_requested":
           ownOrder(payload.orderId); requestRefundReview(s,user.merchantId,payload.orderId,payload.fields); break;

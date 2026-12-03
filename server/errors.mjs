@@ -3,6 +3,8 @@ export class AppError extends Error {
   constructor(message,{status=400,code="BAD_REQUEST"}={}) { super(message); this.name="AppError"; this.status=status; this.code=code; }
 }
 const actionMessages = new Set([
+  "Keep the cancellation reason under 500 characters.",
+  "Choose a valid cancellation reason.",
   "A merchant with this name already exists.",
   "Add a review note for the merchant.",
   "Add your name, mobile number and email.",

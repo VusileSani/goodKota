@@ -1,0 +1,44 @@
+name: Pilot candidate validation
+on:
+  push:
+    branches:
+      - 'pilot/23.4.0-readiness'
+permissions:
+  contents: read
+jobs:
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Use production Node major
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - name: Record candidate identity
+        run: |
+          git rev-parse HEAD
+          node --version
+          npm --version
+          sha256sum package-lock.json
+      - name: Locked dependency install
+        id: install
+        run: npm ci --no-audit --no-fund
+      - name: Standard synthetic regression suite
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+      - name: Build Hosting assets locally
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run build
+      - name: Audit locked dependencies
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          set +e
+          npm audit --omit=dev --audit-level=high --json > "$RUNNER_TEMP/pilot-audit.json"
+          result=$?
+          set -e
+          node --input-type=module -e 'import fs from "node:fs"; const report=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(report.error || !report.metadata?.vulnerabilities) throw new Error("Dependency audit unavailable"); console.log(JSON.stringify(report.metadata.vulnerabilities));' "$RUNNER_TEMP/pilot-audit.json"
+          exit "$result"

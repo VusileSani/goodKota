@@ -119,6 +119,7 @@ export function createGoodKotaServer({
   cloudStorage,
   storageProvider = process.env.GOODKOTA_STORAGE || "local",
   adminUid = process.env.GOODKOTA_ADMIN_UID || "",
+  pilotRoster = process.env.GOODKOTA_PILOT_MERCHANT_IDS || "",
   mailApiKey = process.env.RESEND_API_KEY || "",
   mailFrom = process.env.GOODKOTA_MAIL_FROM || "",
   devMail = process.env.GOODKOTA_DEV_MAIL === "1",
@@ -141,7 +142,11 @@ export function createGoodKotaServer({
   const mailReady = Boolean(sendVerification || devMail || (mailApiKey && mailFrom && publicOrigin.startsWith("https://")));
   const orderReadyMailer = sendOrderReady || (devMail || (mailApiKey && mailFrom) ? createOrderReadyMailer({apiKey:mailApiKey,from:mailFrom,devMail,dataDir:authDir}) : null);
   const orderReadyEmailAvailable = Boolean(orderReadyMailer);
-  const repository = createStateRepository({dataDir:stateDir,storage:storage?.state});
+  // No production roster is inferred from seed records or listing status.
+  const restrictedPilot = storageProvider === "firestore" || publicOrigin.startsWith("https://");
+  const pilotMerchantIds = restrictedPilot ? pilotRoster.split("|").filter(Boolean) : null;
+  if (pilotMerchantIds && (pilotMerchantIds.some(id=>!/^[\w-]{2,80}$/.test(id)) || new Set(pilotMerchantIds).size !== pilotMerchantIds.length)) throw new Error("Invalid pilot merchant roster.");
+  const repository = createStateRepository({dataDir:stateDir,storage:storage?.state,pilotMerchantIds});
   const fileFor = storeId => {
     if (!/^[a-zA-Z0-9_-]{2,80}$/.test(storeId || "")) throw new Error("Choose a valid GoodKota store.");
     return join(dataDir, `payfast-${storeId}.enc.json`);

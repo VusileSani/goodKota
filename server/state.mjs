@@ -37,7 +37,13 @@ const customerOrder = order => {
   return result;
 };
 
-export function createStateRepository({dataDir,storage} = {}) {
+export function createStateRepository({dataDir,storage,pilotMerchantIds=null} = {}) {
+  const fixtureIds = new Set(seed.merchants.map(m=>m.id));
+  const roster = pilotMerchantIds === null ? null : new Set(pilotMerchantIds);
+  // Seed IDs are reserved for demonstration data. Cloud mode requires an explicit roster.
+  const pilotEligible = merchant => !!merchant && (roster === null || (!fixtureIds.has(merchant.id) && roster.has(merchant.id)));
+  const publiclyListed = merchant => pilotEligible(merchant) && merchant.listingStatus === "active";
+  const scopedMerchant = merchant => ({...structuredClone(merchant),pilotEligible:pilotEligible(merchant)});
   if (!dataDir && !storage) throw new Error("State data directory or durable storage is required.");
   const file = dataDir ? join(dataDir, "state.json") : "";
   let state;
@@ -83,12 +89,12 @@ export function createStateRepository({dataDir,storage} = {}) {
   const snapshotFromState = user => {
     if (user?.role === "merchant" && (user.emailVerified !== true || !user.merchantId || !state.merchants.some(m => m.id === user.merchantId))) throw new Error("Merchant access unavailable.");
     const common = {revision:state.revision,accountId:user?.id || null,location:"Midrand",locations:["Midrand","Tembisa","Centurion"],role:user?.role || "customer",customerTab:"discover",merchantTab:"orders",adminTab:"overview",selectedMerchantId:null,search:"",cart:[],favourites:[],customerDetails:{firstName:"",lastName:"",phone:"",email:user?.email || ""},events:[],applications:[],supportCases:[],orders:[],merchantId:user?.merchantId || ""};
-    if (user?.role === "admin") return {...common,...structuredClone(state),role:"admin",merchantId:state.merchants[0]?.id || ""};
-    if (user?.role === "merchant") return {...common,merchants:structuredClone(state.merchants.filter(m => m.id === user.merchantId)),orders:structuredClone(state.orders.filter(o => o.merchantId === user.merchantId)),supportCases:structuredClone(state.supportCases.filter(c => c.merchantId === user.merchantId))};
+    if (user?.role === "admin") return {...common,...structuredClone(state),merchants:state.merchants.map(scopedMerchant),role:"admin",merchantId:state.merchants[0]?.id || ""};
+    if (user?.role === "merchant") return {...common,merchants:state.merchants.filter(m => m.id === user.merchantId).map(m=>({...scopedMerchant(m),online:pilotEligible(m) && m.online})),orders:structuredClone(state.orders.filter(o => o.merchantId === user.merchantId)),supportCases:structuredClone(state.supportCases.filter(c => c.merchantId === user.merchantId))};
     const profile = state.profiles[user?.id] || {};
     const savedDetails = profile.customerDetails || {};
     const customerDetails = {firstName:savedDetails.firstName || "",lastName:savedDetails.lastName || "",phone:savedDetails.phone || "",email:user?.email || savedDetails.email || ""};
-    return {...common,merchants:state.merchants.filter(m => m.listingStatus === "active").map(m => ({...publicMerchant(m),feedbackSummary:merchantExperience(state,m.id)})),orders:user ? state.orders.filter(o => o.customerId === user.id).map(customerOrder) : [],favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50)};
+    return {...common,merchants:state.merchants.filter(publiclyListed).map(m => ({...publicMerchant(m),feedbackSummary:merchantExperience(state,m.id)})),orders:user ? state.orders.filter(o => o.customerId === user.id).map(customerOrder) : [],favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50)};
   };
   const snapshot = async user => {
     if (storage) { await queue; normalize(await storage.read()); }
@@ -129,13 +135,13 @@ export function createStateRepository({dataDir,storage} = {}) {
         case "merchant_standard_reviewed":
           admin(); reviewMerchant(s,payload.merchantId,payload.checks,payload.reason); break;
         case "merchant_status_changed":
-          admin(); setMerchantStatus(s,payload.merchantId,payload.status,payload.reason); break;
+          admin(); if (payload.status === "active" && !pilotEligible(s.merchant(payload.merchantId))) throw new Error("Merchant is not approved for the commercial pilot."); setMerchantStatus(s,payload.merchantId,payload.status,payload.reason); break;
         case "merchant_quality_changed":
           admin(); setQuality(s,payload.merchantId,payload.status,payload.reason); break;
         case "merchant_availability_changed": {
           ownMerchant(payload.merchantId);
           const merchant = s.merchant(payload.merchantId);
-          if (merchant?.listingStatus !== "active" || typeof payload.online !== "boolean") throw new Error("Store availability cannot change.");
+          if (merchant?.listingStatus !== "active" || typeof payload.online !== "boolean" || (payload.online && !pilotEligible(merchant))) throw new Error("Store availability cannot change.");
           merchant.online = payload.online; s.log(type,{merchantId:merchant.id,online:merchant.online}); break;
         }
         case "merchant_item_availability_changed": {
@@ -172,6 +178,7 @@ export function createStateRepository({dataDir,storage} = {}) {
             return storage ? {state:structuredClone(state),result} : result;
           }
           const merchant = s.merchant(payload.merchantId);
+          if (!pilotEligible(merchant)) throw new Error("This spot is not taking orders right now.");
           const mine = state.orders.filter(o => o.customerId === user.id);
           const openMine = mine.filter(o => OPEN.has(o.status));
           if (openMine.length >= ORDER_LIMITS.openPerCustomer) throw new Error("You have too many open orders. Collect or cancel one first.");
@@ -243,7 +250,7 @@ export function createStateRepository({dataDir,storage} = {}) {
         case "support_case_updated":
           admin(); updateCase(s,payload.caseId,payload.status,payload.note); break;
         case "favourite_toggle": {
-          if (user.role !== "customer" || !state.merchants.some(m => m.id === payload.merchantId && m.listingStatus === "active")) throw new Error("Spot unavailable.");
+          if (user.role !== "customer" || !state.merchants.some(m => m.id === payload.merchantId && publiclyListed(m))) throw new Error("Spot unavailable.");
           const profile = state.profiles[user.id] ||= {};
           const saved = new Set(profile.favourites || []);
           saved.has(payload.merchantId) ? saved.delete(payload.merchantId) : saved.add(payload.merchantId);

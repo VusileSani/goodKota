@@ -224,5 +224,6 @@ export function orderReport(state, { from, to, merchantId = "" }) {
     return date >= from && date <= to && (!merchantId || order.merchantId === merchantId);
   });
   const active = orders.filter(order => order.status !== "cancelled");
-  return { orders, count: active.length, cancelled: orders.length - active.length, orderValue: active.reduce((sum, order) => sum + order.total, 0) };
+  const collected = orders.filter(order => order.status === "completed");
+  return { orders, count: active.length, cancelled: orders.length - active.length, orderValue: active.reduce((sum, order) => sum + order.total, 0), collectedCount: collected.length, collectedOrderValue: collected.reduce((sum, order) => sum + order.total, 0) };
 }

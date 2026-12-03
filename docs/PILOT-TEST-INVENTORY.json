@@ -1,0 +1,329 @@
+{
+  "schema": 1,
+  "baseline": "182bb784da91acc9989d17e542104a847419677a",
+  "reviewStatus": "engineering classification; independent acceptance pending",
+  "tests": [
+    {
+      "path": "tests/account-auth-refinement.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old account screen and authentication service; current account/profile and login surfaces are exercised by static-validation, actor-isolation, firebase-server and pilot-contract. Addresses, payments and preferences tabs are not pilot scope.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/actor-isolation.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/auth-behaviour-continuity.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old browserLocalPersistence, AppStore and Preview-as controls conflict with current in-memory Firebase token exchange and server-authorized cookie sessions. Current client-sync, checkout-recovery, mobile-recovery, firebase-server and pilot-contract cover active behavior; actual Safari/session recovery remains staging evidence.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/auth.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/brand-continuity.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Yagoya logo/splash hashes and obsolete website not the GoodKota brand. Current GoodKota logo, palette, shell and public/source parity checked in pilot-contract; physical narrow-screen verification remains U03.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/checkout-recovery.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/client-sync.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/cloud-http.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/domain.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old DELIVERY state machine, floating-point pricing, promotion/tip/delivery fees. Current integer cents and pickup transitions in menu-integrity, operations and order-exceptions.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/firebase-auth-foundation.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old Yagoya Firebase project, preview roles and auth service; current firebase-auth, firebase-server, merchant-access-s03 and pilot-contract test current boundary.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/firebase-auth.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/firebase-server.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/firestore-guards.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/firestore-storage.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/geo.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/location-foundation.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old autocomplete/geohash provider contract. Current geo tests verify bounds and distance; pilot-contract verifies pickup link contract; real map/address accuracy requires U01 roster evidence.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/mail.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/menu-integrity.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/merchant-access-s03.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/merchant-ux.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/merchant-workspaces-confirmations.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old merchandise, brand-material orders, payment-confirmed checkout and merchant workspace structure. Current merchant-ux, render-smoke, client-sync, queue-recovery, order-exceptions and pilot-contract preserve active pickup, menu, support and truthful confirmation.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/mobile-recovery.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/navigation-choice.test.mjs",
+      "status": "pending-migration",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Legacy Waze/Apple/Google chooser and remembered provider are absent from current pickup runtime. Current Google Maps handoff tested in pilot-contract. Owner/auditor must decide whether provider choice is a retained requirement; exact pickup map verified in U01. Do not label this resolved by a passing legacy provider helper.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/operations.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/order-exceptions.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/order-limits.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/payfast-onboarding.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/payfast-setup.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/pilot-capacity.mjs",
+      "status": "active",
+      "suite": "capacity",
+      "kind": "synthetic loopback integration",
+      "reason": "Bounded T01 capacity harness; not managed-cloud performance."
+    },
+    {
+      "path": "tests/pilot-catalogue.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/pilot-contract.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static and synthetic integration",
+      "reason": "Current replacement assertions for retained pilot brand, authentication, navigation, report and quality contracts."
+    },
+    {
+      "path": "tests/pilot-reconciliation.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/pilot-restore.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/pilot-scorecard.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/queue-recovery.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/recommendation-foundation.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Yagoya rating/ranking thresholds and radius/promotion model differ from current GoodKota Standard and completed-pickup feedback. operations and pilot-contract test current quality/evidence boundary; real approval requires U01.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/render-smoke.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/report-generation.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old paid delivery/settlement/print/export reports and owner view. Unsafe CSV disabled for pilot; operations, pilot-reconciliation, pilot-scorecard and pilot-contract verify current order-value vs verified-receipt calculations and invalid range rejection.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/runtime-render-smoke.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old AppStore/RepositoryHub and six actor screens; current render-smoke, merchant-ux and mobile-recovery cover customer, merchant and admin; driver/delivery/owner workspaces outside pilot.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/scale-foundation.test.mjs",
+      "status": "pending-migration",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Mixed obsolete v6 local storage migration, delivery, drivers, promotions, material ordering and owner model; active cents, partitions, checkout replay, tenant scope, ratings, intake, external refund and support covered by current operations, actor-isolation, firestore-storage, order-limits, pilot-reconciliation and pilot-capacity. Bounded admin/order pagination and managed contention remain gaps; stage T01 and obtain owner/auditor disposition before closure.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/security-boundaries.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "synthetic integration",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/static-validation.mjs",
+      "status": "active",
+      "suite": "regression",
+      "kind": "unit/static",
+      "reason": "Current v23.4 pickup candidate regression."
+    },
+    {
+      "path": "tests/trust-access-materials.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old quality thresholds, merchandise and private Yagoya view contracts; current operations, actor-isolation and pilot-contract cover quality and ratings, checkout-recovery covers active auth/cart flow.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    },
+    {
+      "path": "tests/ui-rollup.test.mjs",
+      "status": "legacy-not-applicable",
+      "suite": null,
+      "kind": "legacy",
+      "reason": "Old Yagoya brand, preview role selector, driver/owner/website, layout class names and reporting architecture. Current render-smoke, merchant-ux, static-validation and pilot-contract cover applicable shell, navigation, admin, and account views. U03 real browser/accessibility remains outstanding.",
+      "review": "Independent auditor/owner disposition pending; original retained unchanged."
+    }
+  ]
+}

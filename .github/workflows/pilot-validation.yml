@@ -30,6 +30,9 @@ jobs:
       - name: Standard synthetic regression suite
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm test
+      - name: Bounded loopback capacity rehearsal
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm run test:capacity
       - name: Build Hosting assets locally
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm run build

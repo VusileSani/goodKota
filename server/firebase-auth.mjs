@@ -39,7 +39,12 @@ export function createFirebaseIdentity({adminAuth, dataDir, roleStorage, adminUi
     const roles = await load();
     const account = await adminAuth.getUser(decoded.uid);
     if (account.disabled || !account.email) return null;
-    const role = decoded.uid === adminUid ? "admin" : roles.merchants[decoded.uid] ? "merchant" : "customer";
+    const assignment = roles.merchants[decoded.uid];
+    // An existing assignment is not sufficient: bind it to the current verified account.
+    const eligible = assignment && account.emailVerified === true &&
+      validEmail(safeEmail(assignment.email)) && safeEmail(account.email) === safeEmail(assignment.email) &&
+      /^[\w-]{2,80}$/.test(assignment.merchantId || "");
+    const role = decoded.uid === adminUid ? "admin" : eligible ? "merchant" : "customer";
     if (role === "admin" && (!account.emailVerified || decoded.firebase?.sign_in_second_factor !== "totp")) return null;
     return {id:decoded.uid,email:account.email,role,merchantId:role === "merchant" ? roles.merchants[decoded.uid].merchantId : null,emailVerified:account.emailVerified === true};
   };
@@ -79,8 +84,12 @@ export function createFirebaseIdentity({adminAuth, dataDir, roleStorage, adminUi
   });
   const claimMerchant = (actor,code) => mutate(async records => {
     if (!actor?.id || !validEmail(actor.email) || typeof code !== "string" || code.length > 128) throw new Error("Sign in with the invited email and enter the code.");
-    if (actor.role !== "customer") throw new Error("Account already has access.");
-    const email = safeEmail(actor.email);
+    if (actor.role !== "customer" || actor.id === adminUid || records.merchants[actor.id]) throw new Error("Account already has access.");
+    const account = await adminAuth.getUser(actor.id);
+    if (!account || account.disabled || !account.email) throw new Error("Account unavailable.");
+    if (account.emailVerified !== true) throw new Error("Verify your email before activating merchant access.");
+    const email = safeEmail(account.email);
+    if (email !== safeEmail(actor.email)) throw new Error("Sign in again to continue.");
     const index = records.invites.findIndex(i => i.email === email && i.expires > now());
     const invite = records.invites[index];
     if (!invite) throw new Error("Invite is invalid or expired.");

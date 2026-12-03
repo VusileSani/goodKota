@@ -61,6 +61,7 @@ export function createStateRepository({dataDir,storage} = {}) {
     state.events = state.events.slice(-1000);
   }});
   const snapshotFromState = user => {
+    if (user?.role === "merchant" && (user.emailVerified !== true || !user.merchantId || !state.merchants.some(m => m.id === user.merchantId))) throw new Error("Merchant access unavailable.");
     const common = {revision:state.revision,accountId:user?.id || null,location:"Midrand",locations:["Midrand","Tembisa","Centurion"],role:user?.role || "customer",customerTab:"discover",merchantTab:"orders",adminTab:"overview",selectedMerchantId:null,search:"",cart:[],favourites:[],customerDetails:{firstName:"",lastName:"",phone:"",email:user?.email || ""},events:[],applications:[],supportCases:[],orders:[],merchantId:user?.merchantId || ""};
     if (user?.role === "admin") return {...common,...structuredClone(state),role:"admin",merchantId:state.merchants[0]?.id || ""};
     if (user?.role === "merchant") return {...common,merchants:structuredClone(state.merchants.filter(m => m.id === user.merchantId)),orders:structuredClone(state.orders.filter(o => o.merchantId === user.merchantId)),supportCases:structuredClone(state.supportCases.filter(c => c.merchantId === user.merchantId))};
@@ -76,10 +77,11 @@ export function createStateRepository({dataDir,storage} = {}) {
   };
   const apply = async (user, type, payload = {}) => {
     if (!user || !["customer","merchant","admin"].includes(user.role)) throw new Error("Sign in to continue.");
-    if (!user.emailVerified && (user.role === "merchant" || ["pickup_order_created","application_submitted","order_experience_rated"].includes(type))) throw new Error("Verify your email to continue.");
+    if (user.emailVerified !== true && (user.role === "merchant" || ["pickup_order_created","application_submitted","order_experience_rated"].includes(type))) throw new Error("Verify your email to continue.");
     const result = queue.then(async () => {
       if (!storage) await load();
       const change = async () => {
+      if (user.role === "merchant" && (!user.merchantId || !state.merchants.some(m => m.id === user.merchantId))) throw new Error("Merchant access unavailable.");
       const s = store();
       const ownMerchant = id => {
         if (user.role !== "admin" && (user.role !== "merchant" || user.merchantId !== id)) throw new Error("This store is not assigned to your account.");

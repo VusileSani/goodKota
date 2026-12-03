@@ -71,6 +71,54 @@ assert.equal(first.repeatPurchaseRate.percent,50); // prior published object unc
 const disputedLater={...afterWindowRefund,verification:"disputed"};
 assert.equal(scorecard({...extended,financeRows:[...recoveredInput.financeRows,disputedLater]},later).repeatPurchaseRate.percent,0);
 assert.throws(()=>scorecard(extended,{...window,asOf:"2026-12-02T10:00:00.000Z"}),/closed SAST day/);
+// F01: a date-only payment before the handover day must be held, not merely
+// excluded from retention. Physical handover remains unaffected.
+const preHandover={...recoveredInput,orders:[row("a",{failure:"platform",closedAt:"2026-12-02T08:20:00.000Z"}),...recoveredInput.orders.slice(1)]};
+const twoDays={from:"2026-12-01",to:"2026-12-02",asOf:later.asOf};
+const premature=scorecard(preHandover,twoDays);
+assert.equal(premature.repeatPurchaseRate.percent,0);
+assert.equal(premature.finance.proposedPeriodCommissionCents,800);
+assert.equal(premature.finance.heldRows,1);
+assert.equal(premature.finance.collectionBeforeHandoverOrders,1);
+assert.equal(premature.finance.retentionCollectionBeforeHandoverOrders,1);
+assert.equal(premature.finance.collectedWithoutVerifiedFinance,1);
+assert.equal(premature.collectionRate.percent,100);
+assert.equal(premature.failureFreeFulfilmentRate.percent,66.67);
+const corrected=scorecard({...preHandover,financeRows:[paid("a",{date:"2026-12-02"}),paid("b"),paid("c")]},twoDays);
+assert.equal(corrected.finance.proposedPeriodCommissionCents,1200);
+assert.equal(corrected.repeatPurchaseRate.percent,50);
+assert.equal(corrected.finance.collectionBeforeHandoverOrders,0);
+const historicalOrder=row("old",{receivedAt:"2026-11-29T08:00:00.000Z",acceptedAt:"2026-11-29T08:01:00.000Z",readyAt:"2026-11-29T08:10:00.000Z",closedAt:"2026-11-30T08:20:00.000Z"});
+const oldRefund=paid("old",{eventId:"refund-old",kind:"refund",receiptRef:"ref-old",amountCents:2000,date:"2026-12-01"});
+const historical=collectionDate=>scorecard({orders:[historicalOrder],financeRows:[paid("old",{date:collectionDate}),oldRefund],failedAttempts:null},window);
+assert.equal(historical("2026-11-30").finance.proposedPeriodCommissionCents,-100);
+const invalidHistorical=historical("2026-11-29");
+assert.equal(invalidHistorical.finance.proposedPeriodCommissionCents,0);
+assert.equal(invalidHistorical.finance.heldRows,1);
+assert.equal(invalidHistorical.finance.collectionBeforeHandoverOrders,1);
+// F02: the frozen midnight instant is the first instant of the next day.
+// Reject a contradictory snapshot rather than silently rewriting lifecycle evidence.
+const boundary=closedAt=>({...pair,orders:[row("a"),row("b",{closedAt})],financeRows:[paid("a"),paid("b")]});
+const before=scorecard(boundary("2026-12-01T21:59:59.999Z"),window);
+assert.equal(before.collectionRate.percent,100);assert.equal(before.repeatPurchaseRate.percent,100);
+assert.equal(before.finance.proposedPeriodCommissionCents,800);
+for(const closedAt of ["2026-12-01T22:00:00.000Z","2026-12-01T22:00:00.001Z"]){
+  assert.throws(()=>scorecard(boundary(closedAt),window),/exclusive cutoff/);
+  assert.throws(()=>scorecard({...pair,orders:[row("a",{outcome:"cancelled",closedAt})]},window),/exclusive cutoff/);
+}
+for(const field of ["receivedAt","acceptedAt","readyAt"]){
+  const atBoundary={...row("x",{outcome:"new",acceptedAt:null,readyAt:null,closedAt:null}),[field]:window.asOf};
+  assert.throws(()=>scorecard({...pair,orders:[atBoundary]},window),/exclusive cutoff/);
+}
+const pendingAtCutoff=scorecard({...pair,orders:[row("a"),row("b",{outcome:"ready",closedAt:null})],financeRows:[paid("a")]},window);
+assert.equal(pendingAtCutoff.collectionRate.percent,50);assert.equal(pendingAtCutoff.open,1);
+const nextDay=scorecard({...boundary(window.asOf),financeRows:[paid("a"),paid("b",{date:"2026-12-02"})]},twoDays);
+assert.equal(nextDay.collectionRate.percent,100);assert.equal(nextDay.repeatPurchaseRate.percent,100);
+assert.equal(nextDay.finance.proposedPeriodCommissionCents,800);
+const reopenedPeriod=scorecard({...boundary(window.asOf),financeRows:[paid("a"),paid("b",{date:"2026-12-02"})]},later);
+assert.equal(reopenedPeriod.collectionRate.percent,100);assert.equal(reopenedPeriod.repeatPurchaseRate.percent,0);
+assert.equal(reopenedPeriod.finance.proposedPeriodCommissionCents,400);
+console.log("F01/F02 acceptance: premature receipt held for commission and retention, valid historical refund preserved, exclusive cutoff -1ms accepted and 0/+1ms rejected, next-day evidence correctly handled.");
 const metadata={snapshotId:"synthetic-dec1",version:1,frozenAt:window.asOf,frozenBy:"finance-1",previousInputSha256:null};
 const bytes=Buffer.from(JSON.stringify({...recoveredInput,evidenceSnapshot:metadata}));
 const frozen=scorecardFromFrozenEvidence(bytes,window);

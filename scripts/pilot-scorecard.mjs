@@ -36,7 +36,8 @@ export function scorecard(input,{from,to,asOf}={}){
  for(const r of input.orders){
    if(!r||Object.keys(r).some(k=>!keys.has(k))||!validId(r.orderId)||!validId(r.merchantId)||!buyerId(r.buyerKey)||typeof r.eligible!=="boolean"||!outcomes.has(r.outcome)||!failures.has(r.failure)||!validTime(r.receivedAt)||["acceptedAt","readyAt","closedAt"].some(k=>r[k]!==null&&!validTime(r[k])))throw Error("Invalid order evidence row.");
    const times=[r.receivedAt,r.acceptedAt,r.readyAt,r.closedAt].filter(t=>t!==null);
-   if(times.some((t,i)=>t>asOf||(i>0&&t<times[i-1])))throw Error("Invalid evidence chronology.");
+   if(times.some(t=>t>=asOf))throw Error("Invalid evidence chronology: lifecycle timestamp at or after exclusive cutoff.");
+   if(times.some((t,i)=>i>0&&t<times[i-1]))throw Error("Invalid evidence chronology.");
    if(unique.has(r.orderId)){if(!same(unique.get(r.orderId),r))throw Error("Conflicting duplicate order evidence.");duplicateRows++;continue;}
    unique.set(r.orderId,r);
  }
@@ -65,7 +66,10 @@ export function scorecard(input,{from,to,asOf}={}){
  if(attempts!==null&&(!attempts||Object.keys(attempts).some(k=>!["platform","merchant","customer_no_show","unknown"].includes(k))||Object.keys(failureCounts).some(k=>!Number.isSafeInteger(attempts[k])||attempts[k]<0)))throw Error("Invalid failed-attempt tally.");
  const failed=attempts===null?null:Object.values(attempts).reduce((a,b)=>a+b,0);
  if(failed!==null&&!Number.isSafeInteger(failed))throw Error("Failed-attempt tally exceeds safe integer range.");
- const finance=reconcile(input.financeRows,{from,to});
+ // Retain all validated historical handovers, not only the placement cohort.
+ // This holds a premature receipt even when only its refund is in this period.
+ const handoverDays=new Map([...unique.values()].filter(r=>r.eligible&&handedOver(r)).map(r=>[r.orderId,{merchantId:r.merchantId,day:day(r.closedAt)}]));
+ const finance=reconcile(input.financeRows,{from,to,handoverDays});
  // Finance postings can originate in prior order cohorts; validate against full order evidence.
  const financeLinked=f=>{
    const order=unique.get(f.orderId);
@@ -80,7 +84,7 @@ export function scorecard(input,{from,to,asOf}={}){
  // uses the same purchase cohort but incorporates verified refunds through the
  // frozen cutoff, including after-period refunds that precede that cutoff.
  const retentionThrough=cutoffDay(asOf);
- const retained=retentionThrough===to?finance:reconcile(input.financeRows,{from,to:retentionThrough});
+ const retained=retentionThrough===to?finance:reconcile(input.financeRows,{from,to:retentionThrough,handoverDays});
  const retainedOrders=new Map(retained.orders.filter(f=>financeLinked(f)&&f.disposition==="proposed").map(f=>[f.orderId,f]));
  const collectionDates=new Map(retained.postings.filter(e=>e.kind==="collection").map(e=>[e.orderId,e.date]));
  const verifiedPurchases=collected.filter(r=>{
@@ -96,7 +100,7 @@ export function scorecard(input,{from,to,asOf}={}){
  const repeatPurchaseStatus=payingBuyers.size?"measurable":"not_measurable";
  const repeatPurchaseRate=ratio(repeatPaying,payingBuyers.size);
 
- return {status:"DRAFT_REVIEW_ONLY",from,to,asOf,timezone:"Africa/Johannesburg",duplicateRows,testOrdersExcluded:cohort.length-placed.length,placed:placed.length,collected:collected.length,cancelled:cancelled.length,open:open.length,unknown,collectionRate:ratio(collected.length,placed.length),failureFreeCollected:failureFreeCollected.length,failureFreeFulfilmentRate:ratio(failureFreeCollected.length,placed.length),fulfilmentFailureAttribution:incidentCounts,ackWithin2Minutes:ratio(acked.length,placed.length),collectedBuyers:buyerCounts.size,repeatCollectedBuyers:ratio(repeat,buyerCounts.size),repeatPurchaseStatus,repeatPurchaseRate,retentionPolicy:"POSITIVE_VERIFIED_NET_AT_FROZEN_CUTOFF_V1",retentionEvidenceThrough:retentionThrough,qualifyingVerifiedPurchaseOrders:qualifying.length,verifiedPayingBuyers:payingBuyers.size,repeatVerifiedPayingBuyers:repeatPaying,fullyRefundedPurchasesExcluded:fullyRefunded,nonCollectionOrPendingAttribution:failureCounts,failedBeforePlacement:failed,checkoutPlacementRate:failed===null?null:ratio(placed.length,placed.length+failed),finance:{proposedPeriodCommissionCents:commission,heldRows:finance.heldCount,unlinkedFinanceOrders:finance.orders.filter(f=>f.disposition==="proposed"&&!linkedIds.has(f.orderId)).length,collectedWithoutVerifiedFinance:collected.filter(r=>!verifiedIds.has(r.orderId)).length,policy:finance.policy}};
+ return {status:"DRAFT_REVIEW_ONLY",from,to,asOf,timezone:"Africa/Johannesburg",duplicateRows,testOrdersExcluded:cohort.length-placed.length,placed:placed.length,collected:collected.length,cancelled:cancelled.length,open:open.length,unknown,collectionRate:ratio(collected.length,placed.length),failureFreeCollected:failureFreeCollected.length,failureFreeFulfilmentRate:ratio(failureFreeCollected.length,placed.length),fulfilmentFailureAttribution:incidentCounts,ackWithin2Minutes:ratio(acked.length,placed.length),collectedBuyers:buyerCounts.size,repeatCollectedBuyers:ratio(repeat,buyerCounts.size),repeatPurchaseStatus,repeatPurchaseRate,retentionPolicy:"POSITIVE_VERIFIED_NET_AT_FROZEN_CUTOFF_V1",retentionEvidenceThrough:retentionThrough,qualifyingVerifiedPurchaseOrders:qualifying.length,verifiedPayingBuyers:payingBuyers.size,repeatVerifiedPayingBuyers:repeatPaying,fullyRefundedPurchasesExcluded:fullyRefunded,nonCollectionOrPendingAttribution:failureCounts,failedBeforePlacement:failed,checkoutPlacementRate:failed===null?null:ratio(placed.length,placed.length+failed),finance:{proposedPeriodCommissionCents:commission,heldRows:finance.heldCount,collectionBeforeHandoverOrders:finance.orders.filter(f=>f.exceptions.includes("collection_before_handover")).length,retentionHeldOrders:retained.heldCount,retentionCollectionBeforeHandoverOrders:retained.orders.filter(f=>f.exceptions.includes("collection_before_handover")).length,unlinkedFinanceOrders:finance.orders.filter(f=>f.disposition==="proposed"&&!linkedIds.has(f.orderId)).length,collectedWithoutVerifiedFinance:collected.filter(r=>!verifiedIds.has(r.orderId)).length,policy:finance.policy}};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [input,from,to,asOf,output]=process.argv.slice(2);

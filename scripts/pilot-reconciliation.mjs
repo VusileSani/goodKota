@@ -11,7 +11,9 @@ const safeSum = (a,b) => {const n=a+b;if(!Number.isSafeInteger(n)) throw new Err
 const allowed = new Set(["orderId","merchantId","status","eligible","kind","date","receiptRef","amountCents","verifiedBy","verification","eventId"]);
 const statuses = new Set(["new","accepted","ready","completed","cancelled"]);
 const verifications = new Set(["verified","unverified","disputed"]);
-export function reconcile(rows,{from,to}={}) {
+// The scorecard supplies validated handover days for linked orders. The standalone
+// ledger has no lifecycle timestamps and cannot independently establish them.
+export function reconcile(rows,{from,to,handoverDays}={}) {
   if(!date(from)||!date(to)||from>to||!Array.isArray(rows)) throw new Error("Provide a valid inclusive SAST date range and ledger array.");
   const groups=new Map(),refs=new Map(),ids=new Map();
   for(const row of rows){
@@ -32,6 +34,8 @@ export function reconcile(rows,{from,to}={}) {
     const first=rows[0], collections=rows.filter(r=>r.kind==="collection");
     if(rows.some(r=>r.merchantId!==first.merchantId||r.status!==first.status||r.eligible!==first.eligible))g.holds.add("inconsistent_order");
     if(collections.length!==1)g.holds.add("collection_record_count");
+    const handover=handoverDays?.get(orderId);
+    if(handover&&first.eligible&&first.status==="completed"&&first.merchantId===handover.merchantId&&collections.some(r=>r.date<handover.day))g.holds.add("collection_before_handover");
     if(first.eligible && first.status==="completed" && rows.some(r=>r.verification!=="verified"||!r.receiptRef||!r.verifiedBy))g.holds.add("unverified_or_disputed");
     if(first.eligible && first.status!=="completed" && rows.some(r=>r.verification==="verified"&&r.amountCents>0))g.holds.add("payment_on_noncompleted_order");
     let net=0,period=0;const proposed=[];

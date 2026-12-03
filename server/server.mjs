@@ -245,14 +245,13 @@ export function createGoodKotaServer({
       try {
         const input = await limitedJson(request, 65536);
         if (!input || typeof input.type !== "string" || !input.payload || typeof input.payload !== "object" || Array.isArray(input.payload)) { json(response,400,{error:"Check the form and try again.",code:"BAD_REQUEST",requestId}); return; }
-        const {checkoutReceipt = null,...nextState} = await repository.apply(user,input.type,input.payload);
+        const {checkoutReceipt = null,readyDelivery = null,...nextState} = await repository.apply(user,input.type,input.payload,{includeReadyDelivery:true});
         let notificationDelivery = null;
         if (input.type === "order_status_changed" && input.payload?.status === "ready") {
-          const order = nextState.orders.find(item => item.id === input.payload.orderId && item.status === "ready");
-          if (order) {
+          if (readyDelivery) {
             if (orderReadyMailer) {
               try {
-                await orderReadyMailer({to:order.contact?.email,customerName:order.customer,orderId:order.id,merchantName:order.pickup?.name,pickupAddress:order.pickup?.address});
+                await orderReadyMailer(readyDelivery);
                 notificationDelivery = {channel:"email",status:"sent"};
               } catch (deliveryError) {
                 notificationDelivery = {channel:"email",status:"failed"};

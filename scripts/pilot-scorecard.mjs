@@ -14,7 +14,7 @@ const failures=new Set(["none","platform","merchant","customer_no_show","unknown
 const ratio=(n,d)=>d?{numerator:n,denominator:d,percent:Math.round(n/d*10000)/100}:null;
 const same=(a,b)=>[...keys].every(k=>a[k]===b[k]);
 export function scorecard(input,{from,to,asOf}={}){
- if(!validDate(from)||!validDate(to)||from>to||!validTime(asOf)||day(asOf)<to)throw Error("Invalid reporting window or evidence cutoff.");
+ if(!validDate(from)||!validDate(to)||from>to||!validTime(asOf)||day(asOf)<=to)throw Error("Invalid reporting window or evidence cutoff.");
  if(!input||Object.keys(input).some(k=>!["orders","failedAttempts","financeRows"].includes(k))||!Array.isArray(input.orders)||!Array.isArray(input.financeRows))throw Error("Invalid restricted input schema.");
  const unique=new Map();let duplicateRows=0;
  for(const r of input.orders){
@@ -53,7 +53,27 @@ export function scorecard(input,{from,to,asOf}={}){
  const proposed=linkedFinance.filter(f=>f.disposition==="proposed");
  const commission=proposed.reduce((n,f)=>{const v=n+f.periodCommissionCents;if(!Number.isSafeInteger(v))throw Error("Commission total exceeds safe integer range.");return v;},0);
  const verifiedIds=new Set(proposed.map(f=>f.orderId));
- return {status:"DRAFT_REVIEW_ONLY",from,to,asOf,timezone:"Africa/Johannesburg",duplicateRows,testOrdersExcluded:cohort.length-placed.length,placed:placed.length,collected:collected.length,cancelled:cancelled.length,open:open.length,unknown,collectionRate:ratio(collected.length,placed.length),ackWithin2Minutes:ratio(acked.length,placed.length),collectedBuyers:buyerCounts.size,repeatCollectedBuyers:ratio(repeat,buyerCounts.size),nonCollectionOrPendingAttribution:failureCounts,failedBeforePlacement:failed,checkoutPlacementRate:failed===null?null:ratio(placed.length,placed.length+failed),finance:{proposedPeriodCommissionCents:commission,heldRows:finance.heldCount,unlinkedFinanceOrders:finance.orders.filter(f=>f.disposition==="proposed"&&!linkedIds.has(f.orderId)).length,collectedWithoutVerifiedFinance:collected.filter(r=>!verifiedIds.has(r.orderId)).length,policy:finance.policy}};
+ // Commercial retention is distinct from fulfilment. Both placement and collection
+ // must belong to the reporting cohort; the verified payment date must also be in it.
+ // Finance evidence is dated in SAST, so only a closed reporting day can be evaluated.
+ const purchaseCandidates=collected.filter(r=>day(r.closedAt)>=from&&day(r.closedAt)<=to&&verifiedIds.has(r.orderId));
+ const paymentEvents=new Map();
+ for(const posting of finance.postings){
+   if(!verifiedIds.has(posting.orderId))continue;
+   const events=paymentEvents.get(posting.orderId)||[];
+   events.push(posting);paymentEvents.set(posting.orderId,events);
+ }
+ const verifiedPurchases=purchaseCandidates.filter(r=>(paymentEvents.get(r.orderId)||[]).some(e=>e.kind==="collection"&&e.date>=day(r.closedAt)&&e.date>=from&&e.date<=to));
+ const refundPending=verifiedPurchases.filter(r=>(paymentEvents.get(r.orderId)||[]).some(e=>e.kind==="refund"));
+ const pendingIds=new Set(refundPending.map(r=>r.orderId));
+ const certainPurchases=verifiedPurchases.filter(r=>!pendingIds.has(r.orderId));
+ const payingBuyers=new Map();
+ for(const r of certainPurchases)payingBuyers.set(r.buyerKey,(payingBuyers.get(r.buyerKey)||0)+1);
+ const repeatPaying=[...payingBuyers.values()].filter(n=>n>=2).length;
+ // Do not choose a refund eligibility policy on the owner's behalf.
+ const repeatPurchaseStatus=refundPending.length?"refund_policy_pending":payingBuyers.size?"measurable":"not_measurable";
+ const repeatPurchaseRate=repeatPurchaseStatus==="measurable"?ratio(repeatPaying,payingBuyers.size):null;
+ return {status:"DRAFT_REVIEW_ONLY",from,to,asOf,timezone:"Africa/Johannesburg",duplicateRows,testOrdersExcluded:cohort.length-placed.length,placed:placed.length,collected:collected.length,cancelled:cancelled.length,open:open.length,unknown,collectionRate:ratio(collected.length,placed.length),ackWithin2Minutes:ratio(acked.length,placed.length),collectedBuyers:buyerCounts.size,repeatCollectedBuyers:ratio(repeat,buyerCounts.size),repeatPurchaseStatus,repeatPurchaseRate,verifiedPurchaseOrdersAwaitingRefundPolicy:refundPending.length,unambiguousVerifiedPurchaseOrders:certainPurchases.length,unambiguousVerifiedBuyers:payingBuyers.size,unambiguousRepeatVerifiedBuyers:repeatPaying,nonCollectionOrPendingAttribution:failureCounts,failedBeforePlacement:failed,checkoutPlacementRate:failed===null?null:ratio(placed.length,placed.length+failed),finance:{proposedPeriodCommissionCents:commission,heldRows:finance.heldCount,unlinkedFinanceOrders:finance.orders.filter(f=>f.disposition==="proposed"&&!linkedIds.has(f.orderId)).length,collectedWithoutVerifiedFinance:collected.filter(r=>!verifiedIds.has(r.orderId)).length,policy:finance.policy}};
 }
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
  const [input,from,to,asOf,output]=process.argv.slice(2);

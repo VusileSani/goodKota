@@ -26,7 +26,8 @@ try {
   const order = buildPickupOrder({firstName:"Nandi",lastName:"Dube",phone:"0111111111",email:"nandi@example.test"},pickupMerchant,cart);
   customerStore.state.orders.unshift(order);
   assert.equal((await customerStore.log("pickup_order_created",{orderId:order.id,merchantId:"m1"})).ok,true);
-  assert.equal(customerStore.state.orders[0].customerId,customer.id);
+  assert(!("customerId" in customerStore.state.orders[0]));
+  assert.equal((await repo.snapshot({id:"admin",role:"admin",emailVerified:true})).orders[0].customerId,customer.id);
   assert.notEqual(customerStore.state.orders[0].id,order.id,"The server issues the final order reference");
   actingAs = merchant;
   const merchantStore = new Store(await repo.snapshot(merchant),merchant);

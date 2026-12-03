@@ -30,9 +30,13 @@ try {
   const customerState = await repo.snapshot(customer);
   const order = customerState.orders[0];
   assert.equal(customerState.orders.length,1,"Retrying a checkout request must not create another order");
-  assert.equal(order.customerId,customer.id);
+  assert(!("customerId" in order));
   assert.equal(order.customer,"Nandi Dube","Checkout must use the retained profile, not submitted checkout identity");
-  assert.equal(order.contact.email,"nandi@example.test");
+  assert(!("contact" in order));
+  const merchantVisible=(await repo.snapshot(merchant)).orders[0];
+  assert.deepEqual(merchantVisible.contact,{phone:"0111111111"});
+  assert(!("customerId" in merchantVisible));
+  assert.equal((await repo.snapshot(admin)).orders[0].contact.email,"nandi@example.test");
   assert.equal((await repo.snapshot(otherCustomer)).orders.length,0);
   assert.equal((await repo.snapshot(merchant)).orders[0].id,order.id);
   assert.equal((await repo.snapshot(otherMerchant)).orders.length,0);
@@ -51,7 +55,10 @@ try {
   await repo.apply(merchant,"refund_review_requested",{orderId:order.id,fields:{reason:"Missing item",paymentMethod:"cash",paymentReference:"R44"}});
   await assert.rejects(() => repo.apply(merchant,"refund_review_updated",{orderId:order.id,status:"resolved",note:"Paid",outcome:"not_due"}), /admin access/);
   await repo.apply(admin,"refund_review_updated",{orderId:order.id,status:"needs_info",note:"Send a receipt"});
-  assert.equal((await repo.snapshot(merchant)).orders[0].refundReview.status,"needs_info");
+  const merchantRefund=(await repo.snapshot(merchant)).orders[0];
+  assert.equal(merchantRefund.refundReview.status,"needs_info");
+  assert(!("contact" in merchantRefund));
+  for(const field of ["adminNote","externalReference","paymentReference","history"])assert(!(field in merchantRefund.refundReview));
   assert.equal((await repo.snapshot(admin)).orders[0].refundReview.adminNote,"Send a receipt");
   const projected = (await repo.snapshot(customer)).orders[0];
   assert.deepEqual(Object.keys(projected.refundReview).sort(),["amount","outcome","status"]);

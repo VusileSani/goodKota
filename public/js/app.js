@@ -1,5 +1,5 @@
 import { distanceTo, formatDistance } from "./core/geo.js";
-import { Store, queueHealth, queueChanges } from "./core/store.js";
+import { Store, queueHealth, queueChanges, requestSignal } from "./core/store.js";
 import { STANDARD } from "./data/seed.js";
 import { canOrder, isPick, submitApplication, saveMerchant, transitionOrder, createCase, requestRefundReview } from "./core/operations.js";
 import { buildPickupOrder } from "./core/checkout.js";
@@ -15,6 +15,8 @@ let mailResendAvailable = false;
 let orderReadyEmailAvailable = false;
 let firebaseClient;
 let refreshTimer;
+let bootInFlight = false;
+let connectionReference = "";
 let queueStatus = {lastSync:0,failed:true,deferred:false,pending:0};
 let refreshInFlight = null;
 let observedNewOrders = new Set();
@@ -62,6 +64,15 @@ function render() {
   if (actor?.role === "customer" && store.pendingCheckout()) {
     app.insertAdjacentHTML("afterbegin", '<section class="verification-banner" role="status"><div><strong>Checking your pickup order</strong><p>We have retained your order reference. Check or retry it before placing a new order.</p></div><button class="btn ghost small" type="button" data-recover-checkout>Check order</button></section>');
     app.querySelector("[data-recover-checkout]")?.addEventListener("click",recoverCheckout);
+  }
+  if (actor?.role === "customer" && store.lastCheckoutReceipt && store.state.customerTab === "orders" && !store.pendingCheckout()) {
+    const receipt=store.lastCheckoutReceipt;
+    app.insertAdjacentHTML("afterbegin", `<section class="panel checkout-confirmation" role="status"><strong>Order received</strong><p>Reference: ${esc(receipt.orderId)}</p><p>Check your order status below. Pay at collection through the merchant.</p><button class="btn ghost small" type="button" id="dismissReceipt">Dismiss</button></section>`);
+    app.querySelector("#dismissReceipt")?.addEventListener("click",()=>{store.lastCheckoutReceipt=null;render();});
+  }
+  if (actor?.role === "customer" && store.checkoutError && !store.pendingCheckout()) {
+    app.insertAdjacentHTML("afterbegin", `<section class="verification-banner" role="alert"><div><strong>Checkout needs attention</strong><p>${esc(store.checkoutError)}</p></div><button class="btn ghost small" type="button" id="reviewCheckoutCart">Review cart</button></section>`);
+    app.querySelector("#reviewCheckoutCart")?.addEventListener("click",()=>{store.checkoutError=null;render();openCart();});
   }
   bindCommon(app);
 }
@@ -421,7 +432,7 @@ function openCart() {
   if (store.checkoutBusy || store.pendingCheckout()) { recoverCheckout(); return; }
   const lines = store.state.cart.map((line, index) => {
     const product = store.product(line.productId);
-    return product ? `<div class="cart-line"><div><strong>${esc(line.name || product.name)}</strong><div class="muted">${esc(choiceText(line)) || "As it comes"} · ${money(linePrice(line))} each</div></div><div class="qty"><button data-qty="-1" data-line="${index}" aria-label="Remove one ${esc(product.name)}">−</button><strong>${line.qty}</strong><button data-qty="1" data-line="${index}" aria-label="Add one ${esc(product.name)}">+</button></div><strong>${money(linePrice(line) * line.qty)}</strong></div>` : "";
+    return product ? `<div class="cart-line"><div><strong>${esc(line.name || product.name)}</strong><div class="muted">${esc(choiceText(line)) || "As it comes"} · ${money(linePrice(line))} each</div></div><div class="qty"><button data-qty="-1" data-line="${index}" aria-label="Remove one ${esc(product.name)}">−</button><strong>${line.qty}</strong><button data-qty="1" data-line="${index}" aria-label="Add one ${esc(product.name)}">+</button></div><strong>${money(linePrice(line) * line.qty)}</strong></div>` `<div class="cart-line"><div><strong>${esc(line.name || "Unavailable item")}</strong><p class="muted">No longer available. Remove this item before ordering.</p></div><button class="btn ghost small" data-remove-line="${index}" type="button">Remove</button></div>`;
   }).join("");
   const details = store.state.customerDetails;
   const pickupMerchant = store.product(store.state.cart[0]?.productId)?.merchantId;
@@ -440,6 +451,10 @@ function openCart() {
     if (line.qty <= 0) store.state.cart.splice(Number(button.dataset.line), 1);
     store.save(); modal.close(); render(); openCart();
   }));
+  modal.querySelectorAll("[data-remove-line]").forEach(button=>button.addEventListener("click",()=>{
+    if (store.checkoutBusy || store.pendingCheckout()) return;
+    store.state.cart.splice(Number(button.dataset.removeLine),1);store.save();modal.close();render();openCart();
+  }));
   modal.querySelector("#editCheckoutProfile")?.addEventListener("click", () => { modal.close(); store.state.customerTab = "account"; render(); });
   modal.querySelector("#checkoutForm")?.addEventListener("submit", event => {
     event.preventDefault();
@@ -453,6 +468,7 @@ function openCart() {
 async function placeOrder(details) {
   if (!actor) { modal.close(); openAccess(); return; }
   if (store.checkoutBusy) return;
+  store.checkoutError=null;
   if (store.pendingCheckout()) { await recoverCheckout(); return; }
   if (!store.state.cart.length) return;
   const product = store.product(store.state.cart[0].productId);
@@ -475,9 +491,10 @@ async function placeOrder(details) {
   const current = store;
   const result = await current.checkout(order);
   if (current !== store) return;
+  current.checkoutError=result.error || null;
   if (modal.open) modal.close();
   render();
-  showToast(result.ok ? `Order ${result.receipt.orderId} confirmed` : result.error || "Checking whether your order went through. Use Check order to retry safely.");
+  showToast(result.ok ? `Order ${result.receipt.orderId} received` : result.error || "Checking whether your order went through. Use Check order to retry safely.");
 }
 
 async function recoverCheckout() {
@@ -485,6 +502,7 @@ async function recoverCheckout() {
   if (!current || current.checkoutBusy) return;
   const result = await current.checkout();
   if (current !== store) return;
+  current.checkoutError=result.error || null;
   if (modal.open) modal.close();
   render();
   showToast(result.ok ? `Order ${result.receipt.orderId} confirmed` : result.error || (result.empty ? "No pending order." : "Order status uncertain. Check again when connected."));
@@ -690,6 +708,8 @@ accountButton.addEventListener("click", () => {
   modal.querySelector("[data-close]").addEventListener("click", () => modal.close());
   modal.querySelector("#resendEmail")?.addEventListener("click", resendEmail);
   modal.querySelector("#signOut").addEventListener("click", async () => {
+    if (store?.checkoutBusy) { showToast("Wait until the current order check finishes."); return; }
+    if (store?.pendingCheckout() && !window.confirm("Your order status is uncertain. Signing out clears the saved recovery reference. Check your order history after signing in again. Continue?")) return;
     try {
       const response = await fetch("./api/auth/logout", {method:"POST",credentials:"same-origin"});
       if (!response.ok) throw new Error("Sign-out failed");
@@ -735,8 +755,11 @@ modal.addEventListener("click", event => {
   if (event.target === modal) modal.close();
 });
 
-async function boot() {
+export async function boot() {
+  if (bootInFlight) return;
+  bootInFlight=true;
   clearInterval(refreshTimer);
+  try {
   let resumeCart = false;
   let verificationNotice = "";
   const verificationToken = typeof location !== "undefined" ? new URL(location.href).searchParams.get("verify") : null;
@@ -750,7 +773,8 @@ async function boot() {
   }
   try {
     const guestCart = store && !store.actor ? store.state.cart : [];
-    const [sessionResponse, dataResponse,capabilitiesResponse] = await Promise.all([fetch("./api/auth/session",{credentials:"same-origin"}),fetch("./api/data",{credentials:"same-origin"}),fetch("./api/auth/capabilities",{credentials:"same-origin"})]);
+    const options={credentials:"same-origin",cache:"no-store",signal:requestSignal()};
+    const [sessionResponse, dataResponse,capabilitiesResponse] = await Promise.all([fetch("./api/auth/session",options),fetch("./api/data",options),fetch("./api/auth/capabilities",options)]);
     if (!sessionResponse.ok || !dataResponse.ok || !capabilitiesResponse.ok) throw new Error("Server unavailable");
     const capabilities = await capabilitiesResponse.json();
     firebaseMode = capabilities.provider === "firebase";
@@ -764,13 +788,18 @@ async function boot() {
     accountButton.hidden = false;
   } catch {
     accountButton.hidden = true;
-    app.innerHTML = `<section class="panel connection-state"><div class="eyebrow">GoodKota</div><h1>Connect to GoodKota</h1><p>Accounts and orders need the GoodKota server. Start the app with <code>npm start</code> or visit the server-hosted address.</p></section>`;
+    locationButton.hidden = true;
+    connectionReference ||= crypto.randomUUID().slice(0,8).toUpperCase();
+    app.innerHTML = `<section class="panel connection-state" role="status"><div class="eyebrow">GoodKota</div><h1>Can't connect right now</h1><p>Check your internet connection and try again. Your saved cart stays on this device. If you were placing an order, check its status before ordering again.</p><button class="btn primary wide" id="retryConnection" type="button">Try again</button><p class="muted">If this continues, contact GoodKota support. Device reference: ${esc(connectionReference)}</p></section>`;
+    app.querySelector("#retryConnection")?.addEventListener("click",boot);
     return;
   }
+  connectionReference="";
   render();
   if (verificationNotice) showToast(verificationNotice);
   if (resumeCart) { openCart(); showToast("Signed in. Review your cart to place the order."); }
   if (typeof window !== "undefined") refreshTimer = setInterval(refreshSharedState, 12000);
+  } finally { bootInFlight=false; }
 }
 
 export async function refreshSharedState() {
@@ -783,7 +812,7 @@ export async function refreshSharedState() {
     const pendingQueue=current.queue;
     await pendingQueue;
     if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
-    const response=await fetch("./api/data",{credentials:"same-origin",cache:"no-store",signal:AbortSignal.timeout(8000)});
+    const response=await fetch("./api/data",{credentials:"same-origin",cache:"no-store",signal:requestSignal(8000)});
     if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
     if (!response.ok) throw new Error("Refresh unavailable");
     const snapshot=(await response.json()).state;
@@ -823,7 +852,7 @@ export async function refreshSharedState() {
 }
 
 if (typeof window !== "undefined") {
-  window.addEventListener("online",()=>refreshSharedState());
+  window.addEventListener("online",()=>connectionReference ? boot() : refreshSharedState());
   window.addEventListener("offline",()=>{queueStatus={...queueStatus,failed:true};updateQueueIndicator();});
   document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshSharedState();});
   modal.addEventListener("close",()=>refreshSharedState());

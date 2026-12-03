@@ -589,3 +589,10 @@ button:focus-visible, textarea:focus-visible { outline: 3px solid rgba(241,90,41
 .checkout-fields input[readonly] { opacity: .82; cursor: not-allowed; }
 .bottom-nav button { position: relative; }
 .nav-count { position: absolute; top: 4px; left: calc(50% + 8px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; display: grid; place-items: center; background: var(--orange); color: white; font-size: 10px; line-height: 1; box-shadow: 0 0 0 2px var(--paper); }
+
+/* Pilot transaction feedback: persistent, readable and keyboard-accessible. */
+.checkout-confirmation { margin: 1rem auto; max-width:1160px; overflow-wrap:anywhere; border:1px solid #348554; }
+.checkout-confirmation p { margin:.5rem 0; line-height:1.5; }
+.connection-state button, .checkout-confirmation button, .verification-banner button { min-height:44px; white-space:normal; max-width:100%; }
+.connection-state { overflow-wrap:anywhere; }
+@media (max-width:360px) { .cart-dock-label,.cart-dock-total { white-space:normal; min-width:0; } .checkout-confirmation { padding:12px; } .modal-body { padding:14px; } }

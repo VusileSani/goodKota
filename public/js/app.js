@@ -1,5 +1,5 @@
 import { distanceTo, formatDistance } from "./core/geo.js";
-import { Store } from "./core/store.js";
+import { Store, queueHealth, queueChanges, requestSignal } from "./core/store.js";
 import { STANDARD } from "./data/seed.js";
 import { canOrder, isPick, submitApplication, saveMerchant, transitionOrder, createCase, requestRefundReview } from "./core/operations.js";
 import { buildPickupOrder } from "./core/checkout.js";
@@ -15,6 +15,20 @@ let mailResendAvailable = false;
 let orderReadyEmailAvailable = false;
 let firebaseClient;
 let refreshTimer;
+let bootInFlight = false;
+let connectionReference = "";
+let queueStatus = {lastSync:0,failed:true,deferred:false,pending:0};
+let refreshInFlight = null;
+let observedNewOrders = new Set();
+const currentQueueHealth = () => queueHealth({...queueStatus,online:globalThis.navigator?.onLine !== false});
+function updateQueueIndicator() {
+  const status = app.querySelector("#merchantQueueStatus");
+  if (status) {
+    const health=currentQueueHealth();
+    status.textContent=health.text;
+    status.className=health.warning?"badge amber":"badge green";
+  }
+}
 const app = document.querySelector("#app");
 const modal = document.querySelector("#modal");
 const toast = document.querySelector("#toast");
@@ -46,6 +60,19 @@ function render() {
   if (actor && !actor.emailVerified) {
     app.insertAdjacentHTML("afterbegin", `<section class="verification-banner" role="status"><div><strong>Verify your email</strong><p>Check ${esc(actor.email)} for a link. Open it before placing orders or managing a store.</p></div><button class="btn ghost small" type="button" data-resend-email>Resend link</button></section>`);
     app.querySelector("[data-resend-email]")?.addEventListener("click", resendEmail);
+  }
+  if (actor?.role === "customer" && store.pendingCheckout()) {
+    app.insertAdjacentHTML("afterbegin", '<section class="verification-banner" role="status"><div><strong>Checking your pickup order</strong><p>We have retained your order reference. Check or retry it before placing a new order.</p></div><button class="btn ghost small" type="button" data-recover-checkout>Check order</button></section>');
+    app.querySelector("[data-recover-checkout]")?.addEventListener("click",recoverCheckout);
+  }
+  if (actor?.role === "customer" && store.lastCheckoutReceipt && store.state.customerTab === "orders" && !store.pendingCheckout()) {
+    const receipt=store.lastCheckoutReceipt;
+    app.insertAdjacentHTML("afterbegin", `<section class="panel checkout-confirmation" role="status"><strong>Order received</strong><p>Reference: ${esc(receipt.orderId)}</p><p>Check your order status below. Pay at collection through the merchant.</p><button class="btn ghost small" type="button" id="dismissReceipt">Dismiss</button></section>`);
+    app.querySelector("#dismissReceipt")?.addEventListener("click",()=>{store.lastCheckoutReceipt=null;render();});
+  }
+  if (actor?.role === "customer" && store.checkoutError && !store.pendingCheckout()) {
+    app.insertAdjacentHTML("afterbegin", `<section class="verification-banner" role="alert"><div><strong>Checkout needs attention</strong><p>${esc(store.checkoutError)}</p></div><button class="btn ghost small" type="button" id="reviewCheckoutCart">Review cart</button></section>`);
+    app.querySelector("#reviewCheckoutCart")?.addEventListener("click",()=>{store.checkoutError=null;render();openCart();});
   }
   bindCommon(app);
 }
@@ -360,6 +387,7 @@ const linePrice = line => line.unitPrice ?? store.product(line.productId)?.price
 const choiceText = line => (line.choices || []).map(choiceLabel).join(" · ");
 
 function addToCart(productId) {
+  if (store.checkoutBusy || store.pendingCheckout()) { showToast("Check your pending order before changing the cart."); return; }
   const product = store.product(productId);
   if (!product || !product.available || !canOrder(store.merchant(product.merchantId))) return;
   const choices = choicesFor(product);
@@ -391,6 +419,7 @@ function addToCart(productId) {
     const line = store.state.cart.find(item => item.productId === productId && (item.choices || []).map(choice => choice.id).sort().join("|") === ids);
     if (line) line.qty += 1;
     else store.state.cart.push({productId, qty: 1, name: current.name, unitPrice: current.price + options.reduce((sum, choice) => sum + choice.price, 0), choices: options.map(({id,name,kind,group,price}) => ({id,name,kind,group: group || "",price}))});
+    store.save();
     store.log("cart_add", {productId, merchantId: current.merchantId});
     modal.close(); showToast(`${current.name} added`); render();
   });
@@ -400,9 +429,10 @@ function cartCount() { return store.state.cart.reduce((sum, line) => sum + line.
 function cartTotal() { return store.state.cart.reduce((sum, line) => sum + linePrice(line) * line.qty, 0); }
 
 function openCart() {
+  if (store.checkoutBusy || store.pendingCheckout()) { recoverCheckout(); return; }
   const lines = store.state.cart.map((line, index) => {
     const product = store.product(line.productId);
-    return product ? `<div class="cart-line"><div><strong>${esc(line.name || product.name)}</strong><div class="muted">${esc(choiceText(line)) || "As it comes"} · ${money(linePrice(line))} each</div></div><div class="qty"><button data-qty="-1" data-line="${index}" aria-label="Remove one ${esc(product.name)}">−</button><strong>${line.qty}</strong><button data-qty="1" data-line="${index}" aria-label="Add one ${esc(product.name)}">+</button></div><strong>${money(linePrice(line) * line.qty)}</strong></div>` : "";
+    return product ? `<div class="cart-line"><div><strong>${esc(line.name || product.name)}</strong><div class="muted">${esc(choiceText(line)) || "As it comes"} · ${money(linePrice(line))} each</div></div><div class="qty"><button data-qty="-1" data-line="${index}" aria-label="Remove one ${esc(product.name)}">−</button><strong>${line.qty}</strong><button data-qty="1" data-line="${index}" aria-label="Add one ${esc(product.name)}">+</button></div><strong>${money(linePrice(line) * line.qty)}</strong></div>` : `<div class="cart-line"><div><strong>${esc(line.name || "Unavailable item")}</strong><p class="muted">No longer available. Remove this item before ordering.</p></div><button class="btn ghost small" data-remove-line="${index}" type="button">Remove</button></div>`;
   }).join("");
   const details = store.state.customerDetails;
   const pickupMerchant = store.product(store.state.cart[0]?.productId)?.merchantId;
@@ -421,6 +451,10 @@ function openCart() {
     if (line.qty <= 0) store.state.cart.splice(Number(button.dataset.line), 1);
     store.save(); modal.close(); render(); openCart();
   }));
+  modal.querySelectorAll("[data-remove-line]").forEach(button=>button.addEventListener("click",()=>{
+    if (store.checkoutBusy || store.pendingCheckout()) return;
+    store.state.cart.splice(Number(button.dataset.removeLine),1);store.save();modal.close();render();openCart();
+  }));
   modal.querySelector("#editCheckoutProfile")?.addEventListener("click", () => { modal.close(); store.state.customerTab = "account"; render(); });
   modal.querySelector("#checkoutForm")?.addEventListener("submit", event => {
     event.preventDefault();
@@ -431,8 +465,11 @@ function openCart() {
   });
 }
 
-function placeOrder(details) {
+async function placeOrder(details) {
   if (!actor) { modal.close(); openAccess(); return; }
+  if (store.checkoutBusy) return;
+  store.checkoutError=null;
+  if (store.pendingCheckout()) { await recoverCheckout(); return; }
   if (!store.state.cart.length) return;
   const product = store.product(store.state.cart[0].productId);
   const stale = store.state.cart.some(line => {
@@ -448,15 +485,27 @@ function placeOrder(details) {
   let order;
   try { order = buildPickupOrder(details, store.merchant(product.merchantId), store.state.cart.map(line => ({...line, unitPrice: linePrice(line)}))); }
   catch (error) { showToast(error.message); return; }
-  const cartBefore = structuredClone(store.state.cart);
-  store.state.customerDetails = order.customerDetails;
-  store.state.orders.unshift(order);
-  store.state.cart = []; store.state.customerTab = "orders"; store.state.selectedMerchantId = null;
-  modal.close(); render();
-  store.log("pickup_order_created", {orderId: order.id, merchantId: product.merchantId}).then(result => {
-    if (result.ok) showToast(`Order ${store.state.orders[0]?.id || "sent"} sent`);
-    else { store.state.cart = cartBefore; store.save(); render(); }
-  });
+  store.save();
+  const button = modal.querySelector(".checkout-submit");
+  if (button) { button.disabled = true; button.textContent = "Checking order…"; }
+  const current = store;
+  const result = await current.checkout(order);
+  if (current !== store) return;
+  current.checkoutError=result.error || null;
+  if (modal.open) modal.close();
+  render();
+  showToast(result.ok ? `Order ${result.receipt.orderId} received` : result.error || "Checking whether your order went through. Use Check order to retry safely.");
+}
+
+async function recoverCheckout() {
+  const current = store;
+  if (!current || current.checkoutBusy) return;
+  const result = await current.checkout();
+  if (current !== store) return;
+  current.checkoutError=result.error || null;
+  if (modal.open) modal.close();
+  render();
+  showToast(result.ok ? `Order ${result.receipt.orderId} confirmed` : result.error || (result.empty ? "No pending order." : "Order status uncertain. Check again when connected."));
 }
 
 function renderMerchant() {
@@ -490,9 +539,11 @@ function renderMerchant() {
     <section class="panel"><h2>Listing and quality</h2><p>${merchant.listingStatus === "active" ? "Your spot is listed." : "Your listing is awaiting GoodKota approval."} ${merchant.online ? "Customers can order now." : "Orders are currently closed."}</p><div class="action-row"><span class="badge ${merchant.listingStatus === "active" ? "green" : "amber"}">${esc(merchant.listingStatus)}</span><span class="badge ${merchant.quality?.status === "intervention" ? "red" : merchant.quality?.status === "watch" ? "amber" : "green"}">Quality: ${esc(merchant.quality?.status || "healthy")}</span></div><p class="muted">${esc(merchant.statusReason || "")}</p><p class="muted">${esc(merchant.quality?.note || "")}</p><p class="muted">Collected-order feedback: ${experience.counts.amazing} amazing · ${experience.counts.good} good · ${experience.counts.average} average</p><div class="standard-list">${STANDARD.map(item => `<div class="standard-row"><span>${merchant.standard?.[item.id] ? "✓" : "•"}</span><span>${esc(item.name)}</span></div>`).join("")}</div><p class="muted">${esc(merchant.reviewNote || "")}</p></section></div>`;
   const supportScreen = `<div class="detail-layout"><section class="panel"><h2>Contact GoodKota</h2><form class="editor-form" id="merchantCaseForm"><label>Subject<input name="subject" required maxlength="80" placeholder="What do you need help with?"></label><label>Message<textarea name="message" required rows="5" maxlength="1000" placeholder="Give us the details"></textarea></label><button class="btn primary" type="submit">Send support request</button></form></section><section class="panel"><h2>Your cases</h2>${store.state.supportCases.filter(c => c.merchantId === merchant.id).map(c => `<div class="work-row"><div><strong>${esc(c.subject)}</strong><p>${esc(c.message)}</p>${c.note ? `<p class="muted">GoodKota: ${esc(c.note)}</p>` : ""}</div><span class="badge ${c.status === "resolved" ? "green" : "amber"}">${esc(c.status.replaceAll("_", " "))}</span></div>`).join("") || `<div class="empty">No support cases yet.</div>`}</section></div>`;
   app.innerHTML = `<div class="work-topline"><div class="page-title compact"><div class="eyebrow">Merchant workspace</div><h1>${esc(merchant.name)}</h1><p>Pickup orders and your storefront in one place.</p></div></div>
+    <section class="panel"><p id="merchantQueueStatus" role="status" class="badge ${currentQueueHealth().warning ? "amber" : "green"}">${esc(currentQueueHealth().text)}</p><button class="btn ghost small" type="button" id="checkQueueNow">Check orders now</button></section>
     <nav class="work-tabs" aria-label="Merchant sections">${tabs.map(([id,label]) => `<button class="${tab === id ? "active" : ""}" data-merchant-tab="${id}">${label}</button>`).join("")}</nav>
     ${tab === "orders" ? orderScreen : `${merchantMetrics}${tab === "menu" ? menuScreen : tab === "store" ? storeScreen : supportScreen}`}`;
 
+  app.querySelector("#checkQueueNow")?.addEventListener("click", () => refreshSharedState());
   app.querySelector("#merchantSwitch")?.addEventListener("change", event => { store.state.merchantId = event.target.value; store.save(); render(); });
   app.querySelectorAll("[data-merchant-tab]").forEach(button => button.addEventListener("click", () => { store.state.merchantTab = button.dataset.merchantTab; store.save(); render(); }));
   app.querySelector("#addMenuItem")?.addEventListener("click", () => openMenuEditor(merchant));
@@ -529,6 +580,7 @@ function renderMerchant() {
     const order = store.state.orders.find(o => o.id === button.dataset.orderNext);
     if (!order) return;
     const next = {new:"accepted",accepted:"ready",ready:"completed"}[order.status];
+    if (next === "completed" && !window.confirm("Confirm the customer collected this order and you checked payment at collection. This does not verify payment in GoodKota.")) return;
     try { transitionOrder(store, order.id, next); render(); } catch (error) { showToast(error.message); }
   }));
   app.querySelectorAll("[data-order-cancel]").forEach(button => button.addEventListener("click", () => openCancelOrder(button.dataset.orderCancel)));
@@ -542,20 +594,25 @@ function renderMerchant() {
 }
 
 function openCancelOrder(orderId) {
-  modal.innerHTML = `<form class="modal-body editor-form" id="cancelOrderForm"><div class="modal-head"><div><div class="eyebrow">Pickup order</div><h2>Cancel ${esc(orderId)}</h2></div><button class="modal-close" type="button" data-close aria-label="Close">×</button></div><label>Reason<textarea name="reason" required rows="3" placeholder="Tell the customer why the order cannot be made"></textarea></label><button class="btn dark" type="submit">Cancel order</button></form>`;
+  const order = store.state.orders.find(o => o.id === orderId);
+  if (!order || !["new","accepted","ready"].includes(order.status)) return;
+  const afterReady = order.status === "ready";
+  modal.innerHTML = `<form class="modal-body editor-form" id="cancelOrderForm"><div class="modal-head"><div><div class="eyebrow">Pickup order</div><h2>Cancel ${esc(orderId)}</h2></div><button class="modal-close" type="button" data-close aria-label="Close">×</button></div>${afterReady ? `<p class="muted">Use only if the order was not collected. Follow the agreed waiting and contact procedure before marking a no-show.</p><label>Closure reason<select name="reasonCode" required><option value="">Choose reason</option><option value="no_show">Customer did not collect</option><option value="post_ready_cancelled">Other cancellation after ready</option></select></label>` : ""}<label>Reason<textarea name="reason" required maxlength="500" rows="3" placeholder="Record what happened (no sensitive personal details)"></textarea></label><button class="btn dark" type="submit">Cancel order</button></form>`;
   modal.showModal();
   modal.querySelector("[data-close]").addEventListener("click", () => modal.close());
   modal.querySelector("form").addEventListener("submit", event => {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
-    try { transitionOrder(store, orderId, "cancelled", new FormData(event.currentTarget).get("reason")); modal.close(); render(); }
+    const fields = new FormData(event.currentTarget);
+    if (afterReady && !window.confirm("Confirm this order was not collected. This closes the order without marking it as a sale.")) return;
+    try { transitionOrder(store, orderId, "cancelled", fields.get("reason"), fields.get("reasonCode") || "merchant_cancelled"); modal.close(); render(); }
     catch (error) { showToast(error.message); }
   });
 }
 
 function merchantHistoryRow(order) {
   const review = order.refundReview;
-  return `<div class="list-row history-row"><div class="history-copy"><strong>${esc(order.id)} · ${esc(order.customer || "Customer")}</strong><p>${esc(order.createdAt || order.createdIso || "")}${order.status === "cancelled" ? ` · Cancelled` : " · Collected"}</p></div><div class="list-row-actions"><span class="badge ${order.status === "completed" ? "green" : "red"}">${esc(order.status)}</span>${review ? `<span class="badge ${review.status === "needs_info" ? "amber" : review.status === "resolved" ? "green" : "orange"}">Refund: ${esc(review.status.replaceAll("_", " "))}</span>` : ""}<strong>${money(order.total)}</strong><button class="btn ghost small" type="button" data-order-history="${esc(order.id)}">View details</button></div></div>`;
+  return `<div class="list-row history-row"><div class="history-copy"><strong>${esc(order.id)} · ${esc(order.customer || "Customer")}</strong><p>${esc(order.createdAt || order.createdIso || "")}${order.status === "cancelled" ? (order.cancelReasonCode === "no_show" ? " · No-show" : " · Cancelled") : " · Collected"}</p></div><div class="list-row-actions"><span class="badge ${order.status === "completed" ? "green" : "red"}">${esc(order.status)}</span>${review ? `<span class="badge ${review.status === "needs_info" ? "amber" : review.status === "resolved" ? "green" : "orange"}">Refund: ${esc(review.status.replaceAll("_", " "))}</span>` : ""}<strong>${money(order.total)}</strong><button class="btn ghost small" type="button" data-order-history="${esc(order.id)}">View details</button></div></div>`;
 }
 
 function openMerchantOrder(orderId) {
@@ -578,7 +635,7 @@ function openMerchantOrder(orderId) {
 function openMerchantRefundForm(order) {
   const review = order.refundReview;
   modal.innerHTML = `<form class="modal-body editor-form" id="refundReviewForm"><div class="modal-head"><div><div class="eyebrow">${esc(order.id)} · ${money(order.total)}</div><h2>${review ? "Add refund information" : "Request refund review"}</h2></div><button class="modal-close" type="button" data-close aria-label="Close">×</button></div>
-    ${review?.adminNote ? `<p class="payment-review-note">GoodKota: ${esc(review.adminNote)}</p>` : ""}<p class="muted">Confirm that the customer paid. GoodKota will review the full order amount; this form does not issue a refund.</p>
+    ${review?.status === "needs_info" ? `<p class="payment-review-note">GoodKota needs more information. Contact support for specific guidance, then resubmit the requested details.</p>` : ""}<p class="muted">Confirm that the customer paid. GoodKota will review the full order amount; this form does not issue a refund.</p>
     <label>How did the customer pay?<select name="paymentMethod" required><option value="">Choose method</option>${[["cash","Cash"],["card","Card at collection"],["eft","EFT"],["other","Other"]].map(([value,label]) => `<option value="${value}" ${review?.paymentMethod === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>
     <label>Payment or receipt reference (if available)<input name="paymentReference" maxlength="100" value="${esc(review?.paymentReference || "")}" placeholder="Receipt number or transaction reference"></label>
     <label>Why is a refund needed?<textarea name="reason" required maxlength="500" rows="3" placeholder="Explain what happened and what was paid">${esc(review?.reason || "")}</textarea></label>
@@ -641,7 +698,7 @@ function openMenuEditor(merchant, item) {
 
 function merchantOrderCard(order) {
   const labels = { new: "Accept", accepted: "Mark ready", ready: "Collected" };
-  return `<article class="order-card"><h4>${esc(order.id)}</h4><p>${esc(order.customer)} · ${esc(order.contact?.phone || "No phone")} · ${order.items.reduce((n,i) => n + i.qty, 0)} item(s)</p><p>${esc(order.createdAt)} · Pay on collection</p><div class="order-items">${order.items.map(line => `<div>${line.qty} × ${esc(line.name || store.product(line.productId)?.name || "Item")} <small>${esc(choiceText(line))}</small></div>`).join("")}</div><div class="order-footer"><strong>${money(order.total)}</strong><div class="list-row-actions">${["new","accepted"].includes(order.status) ? `<button class="btn ghost small" data-order-cancel="${order.id}">Cancel</button>` : ""}<button class="btn primary small" data-order-next="${order.id}">${labels[order.status]}</button></div></div></article>`;
+  return `<article class="order-card"><h4>${esc(order.id)}</h4><p>${esc(order.customer)} · ${esc(order.contact?.phone || "No phone")} · ${order.items.reduce((n,i) => n + i.qty, 0)} item(s)</p><p>${esc(order.createdAt)} · Pay on collection</p><div class="order-items">${order.items.map(line => `<div>${line.qty} × ${esc(line.name || store.product(line.productId)?.name || "Item")} <small>${esc(choiceText(line))}</small></div>`).join("")}</div><div class="order-footer"><strong>${money(order.total)}</strong><div class="list-row-actions">${["new","accepted","ready"].includes(order.status) ? `<button class="btn ghost small" data-order-cancel="${order.id}">${order.status === "ready" ? "Not collected" : "Cancel"}</button>` : ""}<button class="btn primary small" data-order-next="${order.id}">${labels[order.status]}</button></div></div></article>`;
 }
 
 accountButton.addEventListener("click", () => {
@@ -651,9 +708,12 @@ accountButton.addEventListener("click", () => {
   modal.querySelector("[data-close]").addEventListener("click", () => modal.close());
   modal.querySelector("#resendEmail")?.addEventListener("click", resendEmail);
   modal.querySelector("#signOut").addEventListener("click", async () => {
+    if (store?.checkoutBusy) { showToast("Wait until the current order check finishes."); return; }
+    if (store?.pendingCheckout() && !window.confirm("Your order status is uncertain. Signing out clears the saved recovery reference. Check your order history after signing in again. Continue?")) return;
     try {
       const response = await fetch("./api/auth/logout", {method:"POST",credentials:"same-origin"});
       if (!response.ok) throw new Error("Sign-out failed");
+      store.clearPendingCheckout();
       modal.close(); actor = null; store = null; await boot();
     } catch { showToast("Could not sign out. Try again."); }
   });
@@ -695,8 +755,11 @@ modal.addEventListener("click", event => {
   if (event.target === modal) modal.close();
 });
 
-async function boot() {
+export async function boot() {
+  if (bootInFlight) return;
+  bootInFlight=true;
   clearInterval(refreshTimer);
+  try {
   let resumeCart = false;
   let verificationNotice = "";
   const verificationToken = typeof location !== "undefined" ? new URL(location.href).searchParams.get("verify") : null;
@@ -710,7 +773,8 @@ async function boot() {
   }
   try {
     const guestCart = store && !store.actor ? store.state.cart : [];
-    const [sessionResponse, dataResponse,capabilitiesResponse] = await Promise.all([fetch("./api/auth/session",{credentials:"same-origin"}),fetch("./api/data",{credentials:"same-origin"}),fetch("./api/auth/capabilities",{credentials:"same-origin"})]);
+    const options={credentials:"same-origin",cache:"no-store",signal:requestSignal()};
+    const [sessionResponse, dataResponse,capabilitiesResponse] = await Promise.all([fetch("./api/auth/session",options),fetch("./api/data",options),fetch("./api/auth/capabilities",options)]);
     if (!sessionResponse.ok || !dataResponse.ok || !capabilitiesResponse.ok) throw new Error("Server unavailable");
     const capabilities = await capabilitiesResponse.json();
     firebaseMode = capabilities.provider === "firebase";
@@ -718,41 +782,81 @@ async function boot() {
     orderReadyEmailAvailable = capabilities.orderReadyEmailAvailable === true;
     actor = (await sessionResponse.json()).user;
     store = new Store((await dataResponse.json()).state, actor, error => { if (error) showToast(error); if (error === "Sign in to continue.") boot(); else render(); });
+    queueStatus={lastSync:Date.now(),failed:false,deferred:false,pending:0};
+    observedNewOrders=new Set((store.state.orders||[]).filter(o=>o.status==="new").map(o=>o.id));
     if (actor?.role === "customer" && guestCart.length) { store.state.cart = guestCart; store.save(); }
     accountButton.hidden = false;
   } catch {
     accountButton.hidden = true;
-    app.innerHTML = `<section class="panel connection-state"><div class="eyebrow">GoodKota</div><h1>Connect to GoodKota</h1><p>Accounts and orders need the GoodKota server. Start the app with <code>npm start</code> or visit the server-hosted address.</p></section>`;
+    locationButton.hidden = true;
+    connectionReference ||= crypto.randomUUID().slice(0,8).toUpperCase();
+    app.innerHTML = `<section class="panel connection-state" role="status"><div class="eyebrow">GoodKota</div><h1>Can't connect right now</h1><p>Check your internet connection and try again. Your saved cart stays on this device. If you were placing an order, check its status before ordering again.</p><button class="btn primary wide" id="retryConnection" type="button">Try again</button><p class="muted">If this continues, contact GoodKota support. Device reference: ${esc(connectionReference)}</p></section>`;
+    app.querySelector("#retryConnection")?.addEventListener("click",boot);
     return;
   }
+  connectionReference="";
   render();
   if (verificationNotice) showToast(verificationNotice);
   if (resumeCart) { openCart(); showToast("Signed in. Review your cart to place the order."); }
   if (typeof window !== "undefined") refreshTimer = setInterval(refreshSharedState, 12000);
+  } finally { bootInFlight=false; }
 }
 
-async function refreshSharedState() {
-  if (!store || modal.open || ["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName)) return;
-  const current = store;
-  await current.queue;
+export async function refreshSharedState() {
+  updateQueueIndicator();
+  if (!store || refreshInFlight || store.checkoutBusy) return;
+  const current=store;
+  const ticket={};
+  refreshInFlight=ticket;
   try {
-    const response = await fetch("./api/data",{credentials:"same-origin",cache:"no-store"});
-    if (!response.ok || current !== store) return;
-    const snapshot = (await response.json()).state;
-    if (snapshot.accountId !== (actor?.id || null)) { await boot(); showToast("Session ended. Sign in again to continue."); return; }
-    if (snapshot.revision === current.state.revision) return;
-    const newOrders = actor?.role === "merchant" && snapshot.orders.filter(o => o.status === "new" && !current.state.orders.some(previous => previous.id === o.id)).length;
-    const previousNotices = new Set((current.state.notifications || []).map(item => item.id));
-    const newNotices = actor?.role === "customer" ? (snapshot.notifications || []).filter(item => !previousNotices.has(item.id)) : [];
+    const pendingQueue=current.queue;
+    await pendingQueue;
+    if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
+    const response=await fetch("./api/data",{credentials:"same-origin",cache:"no-store",signal:requestSignal(8000)});
+    if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
+    if (!response.ok) throw new Error("Refresh unavailable");
+    const snapshot=(await response.json()).state;
+    if (current !== store || current.checkoutBusy || current.queue !== pendingQueue) return;
+    if (snapshot.accountId !== (actor?.id || null) || snapshot.role !== current.state.role || (actor?.role==="merchant" && snapshot.merchantId!==actor.merchantId)) {
+      if (modal.open) modal.close();
+      store=null; actor=null;
+      app.innerHTML='<section class="panel connection-state"><p>Checking your session…</p></section>';
+      await boot(); showToast("Session changed. Sign in again if required."); return;
+    }
+    if (!Array.isArray(snapshot.orders) || !Number.isSafeInteger(snapshot.revision) || snapshot.revision < current.state.revision) throw new Error("Invalid or stale snapshot");
+    const changes=queueChanges(current.state,snapshot);
+    const merchant=actor?.role==="merchant";
+    const editing=modal.open || ["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName);
+    const deferred=Boolean(editing && snapshot.revision!==current.state.revision);
+    queueStatus={lastSync:Date.now(),failed:false,deferred,pending:merchant?changes.newOrders.length:0};
+    if (merchant) {
+      const newlyObserved=changes.newOrders.filter(o=>!observedNewOrders.has(o.id));
+      observedNewOrders=new Set(snapshot.orders.filter(o=>o.status==="new").map(o=>o.id));
+      if (newlyObserved.length) showToast(`${newlyObserved.length} new pickup order${newlyObserved.length===1?"":"s"}`);
+    }
+    // Never discard unsaved form input; retain the server update indicator and re-fetch on close.
+    if (editing || snapshot.revision===current.state.revision) return;
     current.sync(snapshot);
-    if (newOrders) showToast(`${newOrders} new pickup order${newOrders === 1 ? "" : "s"}`);
-    if (newNotices.length) {
-      showToast(newNotices[0].message);
+    if (actor?.role==="customer" && changes.newNotices.length) {
+      showToast(changes.newNotices[0].message);
       if (typeof Notification !== "undefined" && Notification.permission === "granted" && document.visibilityState === "hidden" && "serviceWorker" in navigator) {
-        navigator.serviceWorker.ready.then(registration => registration.showNotification("GoodKota", {body:newNotices[0].message,tag:newNotices[0].id,data:{orderId:newNotices[0].orderId}})).catch(() => {});
+        navigator.serviceWorker.ready.then(registration => registration.showNotification("GoodKota",{body:changes.newNotices[0].message,tag:changes.newNotices[0].id,data:{orderId:changes.newNotices[0].orderId}})).catch(()=>{});
       }
     }
-  } catch { /* Keep the current view when the connection is briefly unavailable. */ }
+  } catch {
+    if (current===store) queueStatus={...queueStatus,failed:true};
+  } finally {
+    if (refreshInFlight===ticket) refreshInFlight=null;
+    updateQueueIndicator();
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online",()=>connectionReference ? boot() : refreshSharedState());
+  window.addEventListener("offline",()=>{queueStatus={...queueStatus,failed:true};updateQueueIndicator();});
+  document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")refreshSharedState();});
+  modal.addEventListener("close",()=>refreshSharedState());
+  document.addEventListener("focusout",()=>{if(queueStatus.deferred)refreshSharedState();});
 }
 
 async function saveProfileAfterRegistration(fields) {

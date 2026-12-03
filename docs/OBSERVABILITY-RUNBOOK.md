@@ -1,5 +1,7 @@
 # Observability and incident operations
 
+For the collection-only controlled pilot, use [PILOT-INCIDENT-RECOVERY.md](PILOT-INCIDENT-RECOVERY.md). The broader platform targets below are not approved pilot operating requirements.
+
 ## Required telemetry
 
 Emit structured events with domain, event name, actor UID, merchant ID, request/correlation ID, duration, status and safe metadata.

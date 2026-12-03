@@ -1,5 +1,7 @@
 # Backup and disaster recovery
 
+For the collection-only controlled pilot, use [PILOT-INCIDENT-RECOVERY.md](PILOT-INCIDENT-RECOVERY.md). The broader platform targets below are not approved pilot operating requirements.
+
 ## Production requirements
 
 - enable scheduled Firestore exports to a protected Cloud Storage bucket

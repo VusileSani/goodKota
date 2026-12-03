@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { mkdtemp,rm,readFile,writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createStateRepository } from "../server/state.mjs";
+import { orderReport } from "../js/core/operations.js";
+const dir=await mkdtemp(join(tmpdir(),"goodkota-exceptions-"));
+const repo=createStateRepository({dataDir:dir});
+const customer={id:"c",role:"customer",emailVerified:true,email:"test@example.test"};
+const operator={id:"op",role:"merchant",merchantId:"m1",emailVerified:true};
+const other={...operator,id:"other",merchantId:"m2"};
+const admin={id:"admin",role:"admin",emailVerified:true};
+const details={firstName:"Test",lastName:"Customer",phone:"0111111111",email:customer.email};
+let seq=0;
+const place=async()=> (await repo.apply(customer,"pickup_order_created",{merchantId:"m1",details,requestId:"GK-"+String(++seq).padStart(16,"0"),cart:[{productId:"p1",name:"Classic Kota",unitPrice:4800,qty:1,choices:[]}]})).checkoutReceipt.orderId;
+const move=(actor,orderId,status,extra={})=>repo.apply(actor,"order_status_changed",{orderId,status,...extra});
+try{
+ const id=await place();
+ await move(operator,id,"cancelled",{reason:"not collected",reasonCode:"no_show"});
+ // Pre-ready code is server-owned. The order is cancelled but not a no-show.
+ const early=(await repo.snapshot(admin)).orders.find(o=>o.id===id);assert.equal(early.cancelReasonCode,"merchant_cancelled");
+ const ready=await place();await move(operator,ready,"accepted");await move(operator,ready,"ready");
+ await assert.rejects(()=>move(other,ready,"cancelled",{reason:"not collected",reasonCode:"no_show"}),/unavailable/);
+ await assert.rejects(()=>move(customer,ready,"cancelled",{reason:"not collected",reasonCode:"no_show"}),/unavailable/);
+ await assert.rejects(()=>move(operator,ready,"cancelled",{reason:"not collected"}),/valid cancellation reason/);
+ await assert.rejects(()=>move(operator,ready,"cancelled",{reason:"",reasonCode:"no_show"}),/reason/);
+ await move(operator,ready,"cancelled",{reason:"Internal synthetic contact attempt",reasonCode:"no_show"});
+ const snapshot=await repo.snapshot(admin);const closed=snapshot.orders.find(o=>o.id===ready);
+ assert.equal(closed.status,"cancelled");assert.equal(closed.paymentStatus,"unpaid");assert.equal(closed.cancelReasonCode,"no_show");assert.equal(closed.closedBy.id,operator.id);assert(closed.closedAt);assert(closed.acceptedAt);assert(closed.readyAt);assert(Date.parse(closed.acceptedAt)<=Date.parse(closed.readyAt));assert(Date.parse(closed.readyAt)<=Date.parse(closed.closedAt));
+ assert(snapshot.events.some(e=>e.type==="order_terminal_recorded"&&e.payload.orderId===ready&&e.payload.reasonCode==="no_show"));
+ const visible=await repo.snapshot(customer);assert.equal(visible.orders.find(o=>o.id===ready).cancelReason,"Order not collected.");assert(!JSON.stringify(visible).includes("Internal synthetic contact attempt"));assert.equal(visible.notifications.find(n=>n.type==="order_cancelled"&&n.orderId===ready).message,"Your pickup order was closed as not collected.");
+ await assert.rejects(()=>move(operator,ready,"completed"),/cannot move/);
+ const collected=await place();await move(operator,collected,"accepted");await move(operator,collected,"ready");await move(operator,collected,"completed");
+ const report=orderReport(await repo.snapshot(admin),{from:"2000-01-01",to:"2099-12-31",merchantId:"m1"});assert.equal(report.cancelled,2);assert.equal(report.orderValue,4800);
+ await assert.rejects(()=>move(admin,collected,"cancelled",{reason:"late correction",reasonCode:"post_ready_cancelled"}),/cannot move/);
+ await repo.apply(operator,"refund_review_requested",{orderId:collected,fields:{reason:"Manual refund",paymentMethod:"cash",paymentReference:"POS-1"}});
+ await repo.apply(admin,"refund_review_updated",{orderId:collected,status:"resolved",note:"Receipt checked",outcome:"handled_externally",externalReference:"REF-1"});
+ const final=(await repo.snapshot(admin)).orders.find(o=>o.id===collected);assert.equal(final.status,"completed");assert.equal(final.paymentStatus,"unpaid");assert.equal(final.refundReview.outcome,"handled_externally");
+ const marker="STAFF-ONLY-SYNTHETIC";
+ const adminCancelled=await place();await move(admin,adminCancelled,"cancelled",{reason:marker+"-admin"});
+ const ownCancelled=await place();await repo.apply(customer,"order_cancelled_by_customer",{orderId:ownCancelled});
+ const lateCancelled=await place();await move(operator,lateCancelled,"accepted");await move(operator,lateCancelled,"ready");await move(operator,lateCancelled,"cancelled",{reasonCode:"post_ready_cancelled",reason:marker+"-late"});
+ const expected=new Map([[id,"Order cancelled by the merchant."],[ready,"Order not collected."],[adminCancelled,"Order cancelled by GoodKota."],[ownCancelled,"Order cancelled by you."],[lateCancelled,"Order cancelled after preparation."]]);
+ const visibleAll=await repo.snapshot(customer);
+ for(const [oid,message] of expected)assert.equal(visibleAll.orders.find(o=>o.id===oid).cancelReason,message);
+ const merchantHistory=await repo.snapshot(operator);
+ assert.equal(merchantHistory.orders.find(o=>o.id===ownCancelled).cancelReason,"Order cancelled by customer.");
+ for(const actor of [customer,operator,other,null]){
+   const view=JSON.stringify(await repo.snapshot(actor));assert(!view.includes(marker));assert(!view.includes("Internal synthetic contact attempt"));assert(!view.includes("Receipt checked"));assert(!view.includes("REF-1"));assert(!view.includes("POS-1"));
+ }
+ assert.equal((await repo.snapshot(other)).orders.length,0);
+ assert.equal((await repo.snapshot(admin)).orders.find(o=>o.id===adminCancelled).cancelReason,marker+"-admin");
+ assert.equal((await repo.snapshot(admin)).orders.find(o=>o.id===collected).refundReview.externalReference,"REF-1");
+ // Simulate a pre-existing historical cancellation without a recognized code.
+ const stored=JSON.parse(await readFile(join(dir,"state.json"),"utf8"));
+ const legacy=stored.orders.find(o=>o.id===id);delete legacy.cancelReasonCode;legacy.cancelReason=marker+"-legacy";
+ const nonCancelled=stored.orders.find(o=>o.id===collected);nonCancelled.cancelReason=marker+"-stale";
+ stored.merchants[0].menu[0].internalNote=marker+"-menu";
+ stored.merchants[0].menu[0].choices[0].privateReference=marker+"-choice";
+ stored.merchants[0].standard.internal=marker+"-standard";
+ stored.merchants[0].quality.note=marker+"-quality";
+ stored.merchants[0].statusReason=marker+"-listing";
+ stored.merchants[0].reviewNote=marker+"-review";
+ stored.profiles[customer.id].notifications.find(n=>n.orderId===ready&&n.type==="order_cancelled").message=marker+"-notice";
+ stored.supportCases.push({id:"case-fixture",merchantId:"m1",subject:"Fixture",message:"Merchant message",status:"open",note:marker+"-handover"});
+ await writeFile(join(dir,"state.json"),JSON.stringify(stored));
+ const reopened=createStateRepository({dataDir:dir});
+ assert.equal((await reopened.snapshot(customer)).orders.find(o=>o.id===id).cancelReason,"Order cancelled.");
+ assert.equal((await reopened.snapshot(customer)).notifications.find(n=>n.orderId===ready&&n.type==="order_cancelled").message,"Your pickup order was closed as not collected.");
+ assert.equal((await reopened.snapshot(customer)).notifications.find(n=>n.orderId===id&&n.type==="order_cancelled").message,"Your pickup order was cancelled.");
+ assert(!("cancelReason" in (await reopened.snapshot(customer)).orders.find(o=>o.id===collected)));
+ for(const actor of [customer,operator,other,null])assert(!JSON.stringify(await reopened.snapshot(actor)).includes(marker));
+ assert(JSON.stringify(await reopened.snapshot(admin)).includes(marker+"-handover"));
+ console.log("R02 acceptance: five cancellation paths, legacy fallback, noncancelled stale note, tenant isolation, nested public projection, admin access and refund redaction passed.");
+}finally{await rm(dir,{recursive:true,force:true});}

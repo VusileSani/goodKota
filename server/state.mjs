@@ -12,12 +12,72 @@ const short = (value, limit) => clean(value).length <= limit;
 // Abuse limits for pay-on-collection orders (no payment deters fake orders).
 export const ORDER_LIMITS = Object.freeze({openPerCustomer:3, openPerCustomerPerMerchant:1, perCustomerPerHour:6, openPerMerchant:60, maxLines:20, maxQtyPerLine:20});
 const OPEN = new Set(["new","accepted","ready"]);
-const publicMerchant = merchant => {
-  const {id,name,area,address,lat,lng,prepMinutes,online,listingStatus,standard,note,tags,menu} = merchant;
-  return {id,name,area,address,lat:lat ?? null,lng:lng ?? null,prepMinutes,online,listingStatus,standard,note,tags,menu};
+const intentPattern = /^GK-[0-9A-F]{16}$/;
+const receiptFor = order => ({requestId:order.requestId,orderId:order.id,status:order.status});
+const cartKey = (merchantId,cart) => JSON.stringify([merchantId,cart.map(line => JSON.stringify([line.productId,line.qty,line.unitPrice,(line.choices || []).map(c=>JSON.stringify([c.id,c.price])).sort()])).sort()]);
+const pick = (value, keys) => Object.fromEntries(keys.filter(key => value && Object.hasOwn(value,key)).map(key => [key,value[key]]));
+const choices = rows => (rows || []).map(choice => pick(choice,["id","name","kind","group","price","available"]));
+const publicMerchant = merchant => ({
+  ...pick(merchant,["id","name","area","address","prepMinutes","online","listingStatus","note","tags"]),
+  lat:merchant.lat ?? null,lng:merchant.lng ?? null,
+  standard:pick(merchant.standard,["local","kota","consistency","value","readiness"]),
+  menu:(merchant.menu || []).map(item=>({...pick(item,["id","name","desc","price","emoji","available"]),choices:choices(item.choices)}))
+});
+const publicFeedback = value => ({...pick(value,["tone","label","count"]),counts:pick(value?.counts,["amazing","good","average"])});
+const cancellationMessage = code => {
+  switch(code){
+    case "customer_cancelled": return "Order cancelled by you.";
+    case "merchant_cancelled": return "Order cancelled by the merchant.";
+    case "admin_cancelled": return "Order cancelled by GoodKota.";
+    case "no_show": return "Order not collected.";
+    case "post_ready_cancelled": return "Order cancelled after preparation.";
+    default: return "Order cancelled.";
+  }
 };
+const orderFields=["id","merchantId","customer","fulfillment","currency","paymentMethod","paymentStatus","status","total","createdAt","createdIso","updatedAt"];
+const orderProjection = order => {
+  const result=pick(order,orderFields);
+  result.pickup=pick(order.pickup,["name","address","area"]);
+  result.items=(order.items||[]).map(item=>({...pick(item,["productId","qty","name","unitPrice"]),choices:choices(item.choices)}));
+  if(order.status==="cancelled")result.cancelReason=cancellationMessage(order.cancelReasonCode);
+  if(order.experience)result.experience=pick(order.experience,["value","ratedAt","at"]);
+  if(order.refundReview)result.refundReview=pick(order.refundReview,["status","amount","outcome"]);
+  return result;
+};
+const customerOrder=order=>orderProjection(order);
+const merchantOrder=order=>{
+  const result=orderProjection(order);
+  // Active pickup contact only. Email is used by the server, not exposed in the merchant response.
+  if(OPEN.has(order.status))result.contact=pick(order.contact,["phone"]);
+  if(order.status==="cancelled"&&["customer_cancelled","merchant_cancelled","admin_cancelled","no_show","post_ready_cancelled"].includes(order.cancelReasonCode)){
+    result.cancelReasonCode=order.cancelReasonCode;
+    if(order.cancelReasonCode==="customer_cancelled")result.cancelReason="Order cancelled by customer.";
+  }
+  if(order.refundReview){
+    // Merchant-submitted reason/method support a resubmission. Staff notes, references and
+    // historical free text remain admin-only. Specific follow-up goes through support.
+    result.refundReview={...result.refundReview,...pick(order.refundReview,["reason","paymentMethod","requestedAt","updatedAt"])};
+  }
+  return result;
+};
+const merchantWorkspace = merchant => ({
+  ...publicMerchant(merchant),contact:pick(merchant.contact,["name","phone","email"]),
+  quality:pick(merchant.quality,["status","updatedAt"]),
+  // The existing PayFast review note is explicitly labelled as a message to this merchant.
+  payfast:pick(merchant.payfast,["status","accountType","merchantId","reviewNote","submittedAt","reviewedAt"])
+});
+const merchantSupport=entry=>pick(entry,["id","merchantId","subject","message","status","updatedAt"]);
+const customerNotice = (n,order) => ({...pick(n,["id","type","orderId","merchantId","createdAt","readAt"]),
+  message:n.type==="order_ready"?"Your order is ready for collection.":n.type==="order_cancelled"?(order?.status==="cancelled"&&order.cancelReasonCode==="no_show"?"Your pickup order was closed as not collected.":"Your pickup order was cancelled."):"You have an order update."
+});
 
-export function createStateRepository({dataDir,storage} = {}) {
+export function createStateRepository({dataDir,storage,pilotMerchantIds=null} = {}) {
+  const fixtureIds = new Set(seed.merchants.map(m=>m.id));
+  const roster = pilotMerchantIds === null ? null : new Set(pilotMerchantIds);
+  // Seed IDs are reserved for demonstration data. Cloud mode requires an explicit roster.
+  const pilotEligible = merchant => !!merchant && (roster === null || (!fixtureIds.has(merchant.id) && roster.has(merchant.id)));
+  const publiclyListed = merchant => pilotEligible(merchant) && merchant.listingStatus === "active";
+  const scopedMerchant = merchant => ({...structuredClone(merchant),pilotEligible:pilotEligible(merchant)});
   if (!dataDir && !storage) throw new Error("State data directory or durable storage is required.");
   const file = dataDir ? join(dataDir, "state.json") : "";
   let state;
@@ -61,25 +121,29 @@ export function createStateRepository({dataDir,storage} = {}) {
     state.events = state.events.slice(-1000);
   }});
   const snapshotFromState = user => {
+    if (user?.role === "merchant" && (user.emailVerified !== true || !user.merchantId || !state.merchants.some(m => m.id === user.merchantId))) throw new Error("Merchant access unavailable.");
     const common = {revision:state.revision,accountId:user?.id || null,location:"Midrand",locations:["Midrand","Tembisa","Centurion"],role:user?.role || "customer",customerTab:"discover",merchantTab:"orders",adminTab:"overview",selectedMerchantId:null,search:"",cart:[],favourites:[],customerDetails:{firstName:"",lastName:"",phone:"",email:user?.email || ""},events:[],applications:[],supportCases:[],orders:[],merchantId:user?.merchantId || ""};
-    if (user?.role === "admin") return {...common,...structuredClone(state),role:"admin",merchantId:state.merchants[0]?.id || ""};
-    if (user?.role === "merchant") return {...common,merchants:structuredClone(state.merchants.filter(m => m.id === user.merchantId)),orders:structuredClone(state.orders.filter(o => o.merchantId === user.merchantId)),supportCases:structuredClone(state.supportCases.filter(c => c.merchantId === user.merchantId))};
-    const profile = state.profiles[user?.id] || {};
+    if (user?.role === "admin") return {...common,...structuredClone(state),merchants:state.merchants.map(scopedMerchant),role:"admin",merchantId:state.merchants[0]?.id || ""};
+    if (user?.role === "merchant") return {...common,merchants:state.merchants.filter(m => m.id === user.merchantId).map(m=>({...merchantWorkspace(m),pilotEligible:pilotEligible(m),online:pilotEligible(m) && m.online})),orders:state.orders.filter(o => o.merchantId === user.merchantId).map(merchantOrder),supportCases:state.supportCases.filter(c => c.merchantId === user.merchantId).map(merchantSupport)};
+    const profile = user ? state.profiles[user.id] || {} : {};
+    const ownOrders=user?state.orders.filter(o=>o.customerId===user.id):[];
+    const orderById=new Map(ownOrders.map(o=>[o.id,o]));
     const savedDetails = profile.customerDetails || {};
     const customerDetails = {firstName:savedDetails.firstName || "",lastName:savedDetails.lastName || "",phone:savedDetails.phone || "",email:user?.email || savedDetails.email || ""};
-    return {...common,merchants:state.merchants.filter(m => m.listingStatus === "active").map(m => ({...publicMerchant(m),feedbackSummary:merchantExperience(state,m.id)})),orders:user ? structuredClone(state.orders.filter(o => o.customerId === user.id)) : [],favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50)};
+    return {...common,merchants:state.merchants.filter(publiclyListed).map(m => ({...publicMerchant(m),feedbackSummary:publicFeedback(merchantExperience(state,m.id))})),orders:ownOrders.map(customerOrder),favourites:profile.favourites || [],customerDetails,profileComplete:Boolean(customerDetails.firstName && customerDetails.lastName && customerDetails.phone && customerDetails.email),notifications:(profile.notifications || []).slice(0,50).map(n=>customerNotice(n,orderById.get(n.orderId)))};
   };
   const snapshot = async user => {
     if (storage) { await queue; normalize(await storage.read()); }
     else await load();
     return snapshotFromState(user);
   };
-  const apply = async (user, type, payload = {}) => {
+  const apply = async (user, type, payload = {}, {includeReadyDelivery=false} = {}) => {
     if (!user || !["customer","merchant","admin"].includes(user.role)) throw new Error("Sign in to continue.");
-    if (!user.emailVerified && (user.role === "merchant" || ["pickup_order_created","application_submitted","order_experience_rated"].includes(type))) throw new Error("Verify your email to continue.");
+    if (user.emailVerified !== true && (user.role === "merchant" || ["pickup_order_created","application_submitted","order_experience_rated"].includes(type))) throw new Error("Verify your email to continue.");
     const result = queue.then(async () => {
       if (!storage) await load();
       const change = async () => {
+      if (user.role === "merchant" && (!user.merchantId || !state.merchants.some(m => m.id === user.merchantId))) throw new Error("Merchant access unavailable.");
       const s = store();
       const ownMerchant = id => {
         if (user.role !== "admin" && (user.role !== "merchant" || user.merchantId !== id)) throw new Error("This store is not assigned to your account.");
@@ -91,6 +155,8 @@ export function createStateRepository({dataDir,storage} = {}) {
       };
       const admin = () => { if (user.role !== "admin") throw new Error("GoodKota admin access required."); };
       const before = structuredClone(state);
+      let checkoutReceipt = null;
+      let readyDelivery = null;
       try {
       switch (type) {
         case "application_submitted":
@@ -106,13 +172,13 @@ export function createStateRepository({dataDir,storage} = {}) {
         case "merchant_standard_reviewed":
           admin(); reviewMerchant(s,payload.merchantId,payload.checks,payload.reason); break;
         case "merchant_status_changed":
-          admin(); setMerchantStatus(s,payload.merchantId,payload.status,payload.reason); break;
+          admin(); if (payload.status === "active" && !pilotEligible(s.merchant(payload.merchantId))) throw new Error("Merchant is not approved for the commercial pilot."); setMerchantStatus(s,payload.merchantId,payload.status,payload.reason); break;
         case "merchant_quality_changed":
           admin(); setQuality(s,payload.merchantId,payload.status,payload.reason); break;
         case "merchant_availability_changed": {
           ownMerchant(payload.merchantId);
           const merchant = s.merchant(payload.merchantId);
-          if (merchant?.listingStatus !== "active" || typeof payload.online !== "boolean") throw new Error("Store availability cannot change.");
+          if (merchant?.listingStatus !== "active" || typeof payload.online !== "boolean" || (payload.online && !pilotEligible(merchant))) throw new Error("Store availability cannot change.");
           merchant.online = payload.online; s.log(type,{merchantId:merchant.id,online:merchant.online}); break;
         }
         case "merchant_item_availability_changed": {
@@ -138,10 +204,18 @@ export function createStateRepository({dataDir,storage} = {}) {
           admin(); reviewPayfastAccount(s,payload.merchantId,payload.status,payload.note); break;
         case "pickup_order_created": {
           if (user.role !== "customer") throw new Error("Customer access required.");
-          if (!/^GK-[0-9A-F]{16}$/.test(payload.requestId || "")) throw new Error("Order reference is invalid.");
-          if (state.orders.some(o => o.customerId === user.id && o.requestId === payload.requestId)) break;
-          const merchant = s.merchant(payload.merchantId);
+          if (payload.accountId !== undefined && payload.accountId !== user.id) throw new Error("Checkout account changed. Sign in again.");
+          if (!intentPattern.test(payload.requestId || "")) throw new Error("Order reference is invalid.");
           if (!Array.isArray(payload.cart) || payload.cart.length > ORDER_LIMITS.maxLines || payload.cart.some(line => !(line?.qty <= ORDER_LIMITS.maxQtyPerLine))) throw new Error("That order is too large. Remove some items and try again.");
+          if (!payload.cart.length || payload.cart.some(line => typeof line.productId !== "string" || !Number.isSafeInteger(line.qty) || line.qty < 1 || !Number.isSafeInteger(line.unitPrice) || !Array.isArray(line.choices || []) || (line.choices || []).length > 30 || (line.choices || []).some(c=>!c || typeof c.id !== "string" || !Number.isSafeInteger(c.price)))) throw new Error("Review your cart before ordering.");
+          const prior = state.orders.find(o => o.customerId === user.id && o.requestId === payload.requestId);
+          if (prior) {
+            if (cartKey(prior.merchantId,prior.items) !== cartKey(payload.merchantId,payload.cart)) throw new Error("Order intent already used for different items.");
+            const result = {...snapshotFromState(user),checkoutReceipt:receiptFor(prior)};
+            return storage ? {state:structuredClone(state),result} : result;
+          }
+          const merchant = s.merchant(payload.merchantId);
+          if (!pilotEligible(merchant)) throw new Error("This spot is not taking orders right now.");
           const mine = state.orders.filter(o => o.customerId === user.id);
           const openMine = mine.filter(o => OPEN.has(o.status));
           if (openMine.length >= ORDER_LIMITS.openPerCustomer) throw new Error("You have too many open orders. Collect or cancel one first.");
@@ -156,6 +230,7 @@ export function createStateRepository({dataDir,storage} = {}) {
           const order = buildPickupOrder(details,merchant,payload.cart);
           order.customerId = user.id;
           order.requestId = payload.requestId;
+          checkoutReceipt = receiptFor(order);
           state.orders.unshift(order);
           state.profiles[user.id] = {...existingProfile,customerDetails:details};
           s.log(type,{orderId:order.id,merchantId:merchant.id,customerId:user.id}); break;
@@ -164,8 +239,25 @@ export function createStateRepository({dataDir,storage} = {}) {
           {
           const order = ownOrder(payload.orderId);
           const before = order.status;
-          transitionOrder(s,payload.orderId,payload.status,payload.reason);
+          const reasonCode = payload.status === "cancelled" && before !== "ready" ? (user.role === "admin" ? "admin_cancelled" : "merchant_cancelled") : payload.reasonCode;
+          transitionOrder(s,payload.orderId,payload.status,payload.reason,reasonCode);
+          if (order.status === "accepted") order.acceptedAt = order.updatedAt;
+          if (order.status === "ready") order.readyAt = order.updatedAt;
+          if (["completed","cancelled"].includes(order.status)) {
+            order.closedAt = order.updatedAt;
+            order.closedBy = {id:user.id,role:user.role};
+            s.log("order_terminal_recorded",{orderId:order.id,merchantId:order.merchantId,from:before,status:order.status,reasonCode:order.cancelReasonCode || "collected",actorId:user.id,actorRole:user.role,closedAt:order.closedAt});
+          }
+          if (order.status === "cancelled" && order.customerId) {
+            const profile = state.profiles[order.customerId] ||= {};
+            profile.notifications ||= [];
+            if (!profile.notifications.some(n => n.id === `cancelled-${order.id}`)) {
+              profile.notifications.unshift({id:`cancelled-${order.id}`,type:"order_cancelled",orderId:order.id,merchantId:order.merchantId,message:order.cancelReasonCode === "no_show" ? "Your pickup order was closed as not collected." : "Your pickup order was cancelled.",createdAt:order.closedAt,readAt:null});
+              profile.notifications = profile.notifications.slice(0,50);
+            }
+          }
           if (before !== "ready" && order.status === "ready" && order.customerId) {
+            if(includeReadyDelivery)readyDelivery={to:order.contact?.email,customerName:order.customer,orderId:order.id,merchantName:order.pickup?.name,pickupAddress:order.pickup?.address};
             const profile = state.profiles[order.customerId] ||= {};
             profile.notifications ||= [];
             if (!profile.notifications.some(n => n.orderId === order.id && n.type === "order_ready")) {
@@ -177,7 +269,11 @@ export function createStateRepository({dataDir,storage} = {}) {
         }
         case "order_cancelled_by_customer": {
           if (user.role !== "customer" || !state.orders.some(o => o.id === payload.orderId && o.customerId === user.id)) throw new Error("Order unavailable.");
-          cancelOwnOrder(s,payload.orderId); break;
+          const order = cancelOwnOrder(s,payload.orderId);
+          order.closedAt = order.updatedAt;
+          order.closedBy = {id:user.id,role:user.role};
+          s.log("order_terminal_recorded",{orderId:order.id,merchantId:order.merchantId,from:"new",status:"cancelled",reasonCode:"customer_cancelled",actorId:user.id,actorRole:user.role,closedAt:order.closedAt});
+          break;
         }
         case "refund_review_requested":
           ownOrder(payload.orderId); requestRefundReview(s,user.merchantId,payload.orderId,payload.fields); break;
@@ -194,7 +290,7 @@ export function createStateRepository({dataDir,storage} = {}) {
         case "support_case_updated":
           admin(); updateCase(s,payload.caseId,payload.status,payload.note); break;
         case "favourite_toggle": {
-          if (user.role !== "customer" || !state.merchants.some(m => m.id === payload.merchantId && m.listingStatus === "active")) throw new Error("Spot unavailable.");
+          if (user.role !== "customer" || !state.merchants.some(m => m.id === payload.merchantId && publiclyListed(m))) throw new Error("Spot unavailable.");
           const profile = state.profiles[user.id] ||= {};
           const saved = new Set(profile.favourites || []);
           saved.has(payload.merchantId) ? saved.delete(payload.merchantId) : saved.add(payload.merchantId);
@@ -223,6 +319,8 @@ export function createStateRepository({dataDir,storage} = {}) {
       state.revision++;
       if (!storage) await save();
       const result = snapshotFromState(user);
+      if (checkoutReceipt) result.checkoutReceipt = checkoutReceipt;
+      if (readyDelivery) result.readyDelivery = readyDelivery;
       return storage ? {state:structuredClone(state),result} : result;
       } catch (error) {
         state = before;
@@ -236,5 +334,12 @@ export function createStateRepository({dataDir,storage} = {}) {
     return result;
   };
   const hasMerchant = async merchantId => { if (storage) { await queue; normalize(await storage.read()); } else await load(); return state.merchants.some(m => m.id === merchantId); };
-  return {snapshot,apply,hasMerchant};
+  const checkoutStatus = async (user,requestId) => {
+    if (user?.role !== "customer" || !user.emailVerified || !intentPattern.test(requestId || "")) return null;
+    await queue;
+    if (storage) normalize(await storage.read()); else await load();
+    const order = state.orders.find(o => o.customerId === user.id && o.requestId === requestId);
+    return order ? receiptFor(order) : null;
+  };
+  return {snapshot,apply,hasMerchant,checkoutStatus};
 }

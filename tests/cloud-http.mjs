@@ -41,8 +41,9 @@ try {
   const data = await (await fetch(base+"/api/data",{headers:{Cookie:cookie}})).json();
   assert.equal(data.state.accountId,"c1");
   assert.equal(data.state.orders.length,0);
-  assert.equal((await post("/api/actions",{type:"favourite_toggle",payload:{merchantId:"m1"}},{Cookie:cookie})).status,200);
+  assert.equal(data.state.merchants.length,0,"Cloud without approved roster must not publish seed listings");
+  assert.equal((await post("/api/actions",{type:"favourite_toggle",payload:{merchantId:"m1"}},{Cookie:cookie})).status,400);
   const after = await (await fetch(base+"/api/data",{headers:{Cookie:cookie}})).json();
-  assert.deepEqual(after.state.favourites,["m1"]);
+  assert.deepEqual(after.state.favourites,[]);
   console.log("Cloud pilot HTTP, open customer registration, session and state boundary passed.");
 } finally { await new Promise(resolve => server.close(resolve)); }

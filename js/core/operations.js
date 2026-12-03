@@ -3,7 +3,7 @@ export const CHECK_IDS = ["local", "kota", "consistency", "value", "readiness"];
 export const ORDER_NEXT = {
   new: ["accepted", "cancelled"],
   accepted: ["ready", "cancelled"],
-  ready: ["completed"],
+  ready: ["completed", "cancelled"],
   completed: [],
   cancelled: []
 };
@@ -131,13 +131,21 @@ export function setQuality(store, merchantId, status, reason) {
   store.log("merchant_quality_changed", { merchantId, status, reason: merchant.quality.note });
 }
 
-export function transitionOrder(store, orderId, next, reason = "") {
+export function transitionOrder(store, orderId, next, reason = "", reasonCode = "") {
   const order = store.state.orders.find(item => item.id === orderId);
   if (!order || !ORDER_NEXT[order.status]?.includes(next)) throw new Error("This order cannot move to that status.");
-  if (next === "cancelled") order.cancelReason = required(reason, "Cancellation reason");
+  if (next === "cancelled") {
+    const note = required(reason, "Cancellation reason");
+    if (note.length > 500) throw new Error("Keep the cancellation reason under 500 characters.");
+    const allowed = order.status === "ready" ? ["no_show","post_ready_cancelled"] : ["merchant_cancelled","customer_cancelled","admin_cancelled"];
+    const code = reasonCode || (order.status === "ready" ? "" : "merchant_cancelled");
+    if (!allowed.includes(code)) throw new Error("Choose a valid cancellation reason.");
+    order.cancelReason = note;
+    order.cancelReasonCode = code;
+  }
   order.status = next;
   order.updatedAt = new Date().toISOString();
-  store.log("order_status_changed", { orderId, status: next, reason: order.cancelReason || "" });
+  store.log("order_status_changed", { orderId, status: next, reason: order.cancelReason || "", reasonCode: order.cancelReasonCode || "" });
   return order;
 }
 
@@ -145,7 +153,7 @@ export function transitionOrder(store, orderId, next, reason = "") {
 export function cancelOwnOrder(store, orderId, reason = "Cancelled by customer") {
   const order = store.state.orders.find(item => item.id === orderId);
   if (!order || order.status !== "new") throw new Error("This order can no longer be cancelled. Contact the spot directly.");
-  return transitionOrder(store, orderId, "cancelled", reason);
+  return transitionOrder(store, orderId, "cancelled", reason, "customer_cancelled");
 }
 
 // An operational record only. A refund must be performed and verified through
@@ -216,5 +224,6 @@ export function orderReport(state, { from, to, merchantId = "" }) {
     return date >= from && date <= to && (!merchantId || order.merchantId === merchantId);
   });
   const active = orders.filter(order => order.status !== "cancelled");
-  return { orders, count: active.length, cancelled: orders.length - active.length, orderValue: active.reduce((sum, order) => sum + order.total, 0) };
+  const collected = orders.filter(order => order.status === "completed");
+  return { orders, count: active.length, cancelled: orders.length - active.length, orderValue: active.reduce((sum, order) => sum + order.total, 0), collectedCount: collected.length, collectedOrderValue: collected.reduce((sum, order) => sum + order.total, 0) };
 }

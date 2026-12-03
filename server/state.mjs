@@ -204,6 +204,8 @@ export function createStateRepository({dataDir,storage,pilotMerchantIds=null} = 
           const before = order.status;
           const reasonCode = payload.status === "cancelled" && before !== "ready" ? (user.role === "admin" ? "admin_cancelled" : "merchant_cancelled") : payload.reasonCode;
           transitionOrder(s,payload.orderId,payload.status,payload.reason,reasonCode);
+          if (order.status === "accepted") order.acceptedAt = order.updatedAt;
+          if (order.status === "ready") order.readyAt = order.updatedAt;
           if (["completed","cancelled"].includes(order.status)) {
             order.closedAt = order.updatedAt;
             order.closedBy = {id:user.id,role:user.role};

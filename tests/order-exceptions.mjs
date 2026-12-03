@@ -26,7 +26,7 @@ try{
  await assert.rejects(()=>move(operator,ready,"cancelled",{reason:"",reasonCode:"no_show"}),/reason/);
  await move(operator,ready,"cancelled",{reason:"Internal synthetic contact attempt",reasonCode:"no_show"});
  const snapshot=await repo.snapshot(admin);const closed=snapshot.orders.find(o=>o.id===ready);
- assert.equal(closed.status,"cancelled");assert.equal(closed.paymentStatus,"unpaid");assert.equal(closed.cancelReasonCode,"no_show");assert.equal(closed.closedBy.id,operator.id);assert(closed.closedAt);
+ assert.equal(closed.status,"cancelled");assert.equal(closed.paymentStatus,"unpaid");assert.equal(closed.cancelReasonCode,"no_show");assert.equal(closed.closedBy.id,operator.id);assert(closed.closedAt);assert(closed.acceptedAt);assert(closed.readyAt);assert(Date.parse(closed.acceptedAt)<=Date.parse(closed.readyAt));assert(Date.parse(closed.readyAt)<=Date.parse(closed.closedAt));
  assert(snapshot.events.some(e=>e.type==="order_terminal_recorded"&&e.payload.orderId===ready&&e.payload.reasonCode==="no_show"));
  const visible=await repo.snapshot(customer);assert.equal(visible.orders.find(o=>o.id===ready).cancelReason,"Order not collected.");assert(!JSON.stringify(visible).includes("Internal synthetic contact attempt"));assert(visible.notifications.some(n=>n.type==="order_cancelled"&&n.orderId===ready));
  await assert.rejects(()=>move(operator,ready,"completed"),/cannot move/);

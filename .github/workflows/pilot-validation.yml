@@ -42,3 +42,9 @@ jobs:
           set -e
           node --input-type=module -e 'import fs from "node:fs"; const report=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); if(report.error || !report.metadata?.vulnerabilities) throw new Error("Dependency audit unavailable"); console.log(JSON.stringify(report.metadata.vulnerabilities)); for(const [name,v] of Object.entries(report.vulnerabilities||{})) console.log(JSON.stringify({name,severity:v.severity,range:v.range,via:v.via.map(a=>typeof a==="string"?a:{source:a.source,title:a.title,url:a.url,severity:a.severity,range:a.range}),nodes:v.nodes,fixAvailable:v.fixAvailable}));' "$RUNNER_TEMP/pilot-audit.json"
           exit "$result"
+      - name: Build isolated API container
+        run: docker build --pull --tag "goodkota-pilot:${GITHUB_SHA}" .
+      - name: Record candidate release identity
+        run: |
+          export CANDIDATE_IMAGE_ID="$(docker image inspect --format '{{.Id}}' "goodkota-pilot:${GITHUB_SHA}")"
+          node scripts/release-manifest.mjs "$RUNNER_TEMP/goodkota-release-manifest.json"
